@@ -1,0 +1,42 @@
+[project]
+name = "iu-ai-engineer"
+version = "0.1.0"
+description = "Agente MLOps (skills + CLI) e studio local para treinar, acompanhar e testar fine-tunings de LLM no SageMaker"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "boto3>=1.35",
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "typer>=0.12",
+  "opentelemetry-api>=1.27",
+  # TODO(F1): "sagemaker>=3,<4" quando o submit compilar o job.yaml para o ModelTrainer.
+  # TODO(F3): fastapi, uvicorn, mlflow e gradio quando o studio for implementado.
+]
+
+[project.scripts]
+iu-ai-engineer = "iu_ai_engineer.cli.main:app"
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "ruff>=0.6",
+  "pre-commit>=3.7",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/iu_ai_engineer"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

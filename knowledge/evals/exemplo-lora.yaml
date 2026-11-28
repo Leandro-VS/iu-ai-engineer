@@ -1,0 +1,13 @@
+id: exemplo-lora
+prompt: >
+  Quero fazer um fine-tuning com LoRA do Qwen2.5 0.5B Instruct usando o dataset
+  que está em s3://SEU-BUCKET/datasets/exemplo/train.jsonl, gastando pouco.
+expected:
+  task: sft-lora
+  base_model: Qwen/Qwen2.5-0.5B-Instruct
+  instance_type: ml.g5.xlarge
+  limits:
+    use_spot: true
+rationale:
+  instance_type: Modelo pequeno cabe numa GPU A10G de 24 GB.
+  use_spot: Usuário pediu custo baixo; spot com checkpoint.

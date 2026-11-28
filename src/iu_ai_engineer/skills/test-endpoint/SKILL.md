@@ -1,0 +1,25 @@
+---
+name: test-endpoint
+description: Use quando o usuário quiser testar um modelo treinado com o iu-ai-engineer subindo um endpoint temporário do SageMaker, enviando prompts e apagando o endpoint depois.
+---
+
+# Testar o modelo num endpoint temporário
+
+## Regras
+
+- `deploy` gera custo de GPU: mostre a instância, o custo por hora e o TTL, e só rode com
+  `--yes` depois do ok do usuário.
+- Todo endpoint nasce com TTL: apagado após **1 h sem invocações** ou **8 h de vida**,
+  o que vier primeiro. O reaper na AWS faz isso mesmo com o laptop desligado.
+- Sempre ofereça o `teardown` quando o usuário terminar os testes.
+
+## Fluxo
+
+1. `iu-ai-engineer --json deploy <job> ` para ver o plano (sem `--yes`).
+2. Com o ok do usuário: `iu-ai-engineer --json deploy <job> --yes`.
+3. `iu-ai-engineer --json invoke <endpoint> "<prompt>"` para cada prompt de teste.
+   Os prompts e respostas ficam registrados no run do MLflow local.
+4. `iu-ai-engineer --json teardown <endpoint>` ao terminar.
+
+TODO(F4): definir o container de inferência (LMI/vLLM nativo) e se o adapter LoRA é
+mesclado ao modelo ou carregado no endpoint.
