@@ -1,6 +1,6 @@
 ---
 name: aws-auth
-description: Use quando o usuário precisar configurar, trocar ou diagnosticar as credenciais AWS (profile da AWS CLI ou variáveis de ambiente) para usar o iu-ai-engineer, ou quando `iu-ai-engineer doctor` falhar.
+description: Use quando o usuário pedir um diagnóstico do iu-ai-engineer, quiser verificar o ambiente ou precisar configurar, trocar ou diagnosticar as credenciais AWS (profile da AWS CLI ou variáveis de ambiente) para usar o iu-ai-engineer, ou quando `iu-ai-engineer doctor` falhar.
 ---
 
 # Autenticação AWS para o iu-ai-engineer
@@ -8,11 +8,20 @@ description: Use quando o usuário precisar configurar, trocar ou diagnosticar a
 O iu-ai-engineer usa a cadeia de credenciais nativa da máquina: o profile da AWS CLI
 ou as variáveis de ambiente. Ele nunca guarda credenciais.
 
+## Como executar
+
+- Execute você mesmo os comandos `iu-ai-engineer` com a ferramenta de shell e leia o resultado
+  em `--json`. Não peça ao usuário para rodá-los nem invente a saída.
+- Comandos que geram custo ou mudam recursos na AWS (`submit`, `deploy`, `teardown`): rode
+  primeiro sem `--yes`, mostre o plano e só confirme com o ok do usuário.
+- Se o comando `iu-ai-engineer` não existir, ele se instala com `uv tool install iu-ai-engineer`
+  (é um pacote Python, não npm).
+
 ## Regras
 
 - Nunca peça, leia ou escreva chaves de acesso no chat ou em arquivos do repo.
   O usuário exporta as credenciais no próprio terminal.
-- Sempre comece rodando `iu-ai-engineer --json doctor` e use o resultado para decidir o próximo passo.
+- Sempre comece executando você mesmo `iu-ai-engineer --json doctor` e use o resultado para decidir o próximo passo.
 
 ## Diagnóstico pelo `doctor`
 

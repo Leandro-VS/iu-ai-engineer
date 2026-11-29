@@ -74,6 +74,17 @@ iu-ai-engineer doctor              # confere credenciais, região e permissões
 - Sem `--yes`, comandos com custo só mostram o plano, o custo estimado e os limites default (duração máxima, teto de custo, spot), que o cientista pode aprovar ou editar.
 - A permissão de shell do harness também pede aprovação antes de rodar comandos.
 
+**Plano antes de executar.** Todo comando com custo gera primeiro um *plano* (o que hoje é o
+`--dry-run` do spike): identidade, bucket, role, imagem, instância, custo estimado, limites, tags,
+origem do modelo e status do cache, além da **configuração completa do treino** (dataset, tarefa,
+todos os hiperparâmetros). O mesmo plano alimenta a pré-confirmação no CLI, o resumo que o agente
+mostra antes de pedir o ok e a tela de revisão do studio.
+
+- Toda edição vai para o `job.yaml`: o agente edita o arquivo, o CLI aceita `--set chave=valor`
+  (que grava no arquivo) e o studio grava de volta antes de submeter.
+- O plano destaca o que mudou em relação ao default do template e ao último run do projeto.
+- O plano tem um hash: o `submit --yes` só executa se o `job.yaml` ainda bate com o plano revisado.
+
 **O job não instala nada.** No `submit`, o core copia o módulo de tracking para o `source_dir` do job (como `iu_tracking`). Ele depende só da stdlib e do boto3.
 
 **Atualização:** `uv tool upgrade iu-ai-engineer` e `iu-ai-engineer skills install` de novo. O `doctor` avisa quando as skills estão numa versão diferente da do CLI.
@@ -131,6 +142,43 @@ Linha de cada chunk:
 - Ingestão no MLflow local via `log_batch`, com cursor por run.
 - O job roda com a role do permission set do usuário, que precisa de escrita em `runs/`.
 
+## Origem do modelo e cache central
+
+O `base_model` do `job.yaml` aceita um ID do Hugging Face Hub (`org/nome`) ou uma URI `s3://`.
+Para modelos do Hub, o padrão é usar o **cache central** em `models/`, no mesmo bucket do projeto,
+para não baixar o mesmo modelo a cada run.
+
+```
+s3://<bucket>/
+  runs/        tracking dos jobs
+  datasets/    datasets
+  models/      cache central de modelos (só a execution role escreve)
+    huggingface/<org>/<modelo>/<commit-sha>/
+      config.json, *.safetensors, tokenizer...
+      _COMPLETE   manifesto, gravado por último
+  sagemaker/   código e saídas do SDK
+```
+
+Fluxo do `submit` para um modelo do Hub:
+
+1. Resolve a `base_model_revision` (default `main`) para o commit atual no Hub.
+2. Procura `models/huggingface/<org>/<modelo>/<commit>/_COMPLETE`.
+3. **Cache hit:** o modelo entra no treino como canal de entrada `model`; o script carrega de
+   `/opt/ml/input/data/model`.
+4. **Cache miss:** roda antes um **job de cache**: training job em CPU (`ml.m5.xlarge`) que baixa
+   do Hub só os arquivos necessários (safetensors, config, tokenizer; `.bin` só se não houver
+   safetensors), grava em `models/` e grava o `_COMPLETE` por último. Depois, segue como cache hit.
+
+Regras do cache:
+
+- A chave é o commit, não só o nome: um modelo atualizado no Hub nunca é confundido com a versão antiga.
+- Prefixo sem `_COMPLETE` = cache miss (um job de cache que falhou no meio não é usado).
+- O download acontece dentro da AWS, nunca no laptop.
+- `iu-ai-engineer models cache <modelo>` pré-carrega modelos; `models list` lista o cache.
+- Com `use_model_cache: false`, o treino baixa direto do Hub (útil para testes pontuais).
+- Canal `model` em modo File até ~10 GB (modelos até ~3–5B em bf16) e FastFile acima, com o
+  limite configurável. Regra prática a medir na F1 com um modelo de 7B.
+
 ## Camada do agente
 
 | Harness | Onde ficam as skills globais | Status |
@@ -139,7 +187,16 @@ Linha de cada chunk:
 | Devin CLI | `~/.config/devin/skills/` ou `~/.agents/skills/` | Confirmado |
 | OpenCode | `~/.config/opencode/skills/`; também lê `~/.claude/skills/` e `~/.agents/skills/` | Confirmado |
 
-O `skills install` grava em `~/.claude/skills/` e `~/.agents/skills/`. O OpenCode pode ver as skills duplicadas (TODO validar).
+O `skills install` detecta os harnesses instalados e grava no menor conjunto de pastas em que **cada harness lê as skills exatamente uma vez**. Como o OpenCode lê três pastas, gravar em todas faria ele ver cada skill em dobro.
+
+| Harnesses detectados | Onde o `skills install` grava |
+| --- | --- |
+| Claude Code + OpenCode | `~/.claude/skills` |
+| Só OpenCode | `~/.config/opencode/skills` |
+| Devin CLI (com ou sem OpenCode) | `~/.agents/skills` |
+| Os três | `~/.claude/skills` + `~/.config/devin/skills` |
+
+Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e mostra como remover. O harness de teste do projeto é o OpenCode, com um modelo local via Ollama.
 
 | Skill | O que cobre |
 | --- | --- |
@@ -159,11 +216,14 @@ O `skills install` grava em `~/.claude/skills/` e `~/.agents/skills/`. O OpenCod
 | Escopo | PyTorch DLC e/ou HuggingFace DLC para treino; container LLM nativo para inferência | Decidido |
 | Escopo | SageMaker Python SDK v3 (`ModelTrainer`), versão fixada | Decidido |
 | Governança | Instâncias: as disponíveis na conta e na região default, com quota livre | Decidido |
-| Governança | Tags: `iu-ai-engineer` e nome do projeto | Decidido |
+| Governança | Tags: `iu-ai-engineer=<versão do pacote>` e `project=<nome do projeto>` | Decidido |
 | Governança | Execution role: a do permission set do login da AWS CLI (validar se o SageMaker consegue assumi-la) | Decidido |
 | Governança | Sem criptografia (KMS) na v1 | Decidido |
 | Governança | Limites default (`max_run`, teto de custo, spot), editáveis antes de cada run | Decidido |
 | Tracking | Bucket informado pelo usuário; default e retenção a definir | Em discussão |
+| Modelos | `base_model` aceita ID do Hub ou URI `s3://` | Decidido |
+| Modelos | Cache central em `models/` no mesmo bucket, chaveado pelo commit; padrão para modelos do Hub | Decidido |
+| Modelos | Cache miss resolvido por um job de cache dedicado (training job em CPU), nunca no laptop | Decidido |
 | Tracking | Flush ~30 s, polling 10–30 s; métricas loss, lr, grad_norm, throughput, memória de GPU | Decidido |
 | Teste | TTL 1 h de inatividade, 8 h no máximo | Decidido |
 | Teste | Qualquer usuário do projeto; controle pelas permissões da AWS CLI | Decidido |
@@ -193,7 +253,8 @@ flowchart TB
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
   F4["F4 · Playground<br/>endpoint com TTL, reaper, chat de teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
-  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F4 --> G4
+  F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
+  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F4 --> G4 --> F5
 ```
 
 ## Riscos
@@ -207,4 +268,4 @@ flowchart TB
 | Skills diferentes entre harnesses | `SKILL.md` padrão; evals nos três |
 | Agente pular a confirmação antes de `--yes` | Política e teto de custo no core; aprovação de shell do harness |
 | Role do permission set como execution role | Validar na F0; fallback: role dedicada + `iam:PassRole` |
-| Skills duplicadas no OpenCode | Validar no protótipo do `skills install` |
+| Skills duplicadas no OpenCode | `skills install` grava no menor conjunto de pastas sem duplicação |

@@ -4,7 +4,8 @@ Agente MLOps (skills + CLI) e studio local para cientistas de dados criarem, aco
 e testarem fine-tunings de LLM no SageMaker Training Job, sem passar pelo console da AWS.
 
 O design completo está em [`docs/design.md`](docs/design.md). Pendências e itens adiados
-estão em [`TODO.md`](TODO.md).
+estão em [`TODO.md`](TODO.md). Para montar uma conta AWS de teste, veja
+[`docs/setup-conta-aws-teste.md`](docs/setup-conta-aws-teste.md).
 
 ## Como o pacote é usado
 
@@ -23,15 +24,17 @@ acompanhar métricas e testar o modelo.
 | Comando | Estado |
 | --- | --- |
 | `doctor` | Funciona: origem da credencial, conta, identidade, região, expiração e versão das skills |
-| `skills install` | Funciona: grava em `~/.claude/skills` e/ou `~/.agents/skills` |
+| `skills install` | Funciona: detecta Claude Code, OpenCode e Devin CLI e grava sem duplicar skills num mesmo harness |
 | `validate` | Funciona: schema do `job.yaml` + políticas básicas |
-| `init`, `estimate`, `submit`, `status`, `logs`, `metrics` | F1 |
+| `init`, `estimate`, `submit`, `status`, `logs`, `metrics`, `models cache`, `models list` | F1 |
 | `images resolve`, `docs search` | F2 |
 | `studio` | F3 |
 | `deploy`, `invoke`, `teardown` | F4 |
 
 O módulo de tracking (`src/iu_ai_engineer/tracking/`) já grava métricas no S3 seguindo o
-contrato do design e tem um callback para o Hugging Face Trainer.
+contrato do design e tem um callback para o Hugging Face Trainer. O cache central de modelos
+(`src/iu_ai_engineer/models/`) já tem a lógica de chave, verificação e o script do job de cache,
+usados pelo spike em `spikes/f0_lora_tracking/`.
 
 ## Desenvolvimento
 
@@ -60,10 +63,12 @@ src/iu_ai_engineer/
   tracking/    writer S3 + callback HF (copiado para o job no submit)
   studio/      UI local (F3)
   mcp/         opcional (pós-v1)
+  models/      cache central de modelos (chave, verificação, job de cache)
   catalogs/    catálogo de imagens gerado (F2)
   skills/      skills instaladas pelo `skills install`
 knowledge/     fontes, scripts de catálogo/receitas e evals
 infra/         Terraform (bucket, reaper, role)
 examples/      job.yaml de exemplo
+spikes/        experimentos descartáveis (ex.: spike F0 de tracking)
 docs/          design do projeto
 ```

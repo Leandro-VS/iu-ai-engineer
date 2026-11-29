@@ -22,8 +22,15 @@ except ImportError:  # pragma: no cover - fora do container de treino
 
 
 class S3TrackingCallback(TrainerCallback):  # type: ignore[misc,valid-type]
-    def __init__(self, writer: S3RunWriter) -> None:
+    """Envia params e métricas ao writer.
+
+    Com finish_on_train_end=False, o script chama writer.finish() por conta própria,
+    por exemplo depois de gravar eval/summary.json.
+    """
+
+    def __init__(self, writer: S3RunWriter, *, finish_on_train_end: bool = True) -> None:
         self.writer = writer
+        self.finish_on_train_end = finish_on_train_end
 
     def on_train_begin(self, args: Any, state: Any, control: Any, **kwargs: Any) -> None:
         if getattr(state, "is_world_process_zero", True):
@@ -36,5 +43,9 @@ class S3TrackingCallback(TrainerCallback):  # type: ignore[misc,valid-type]
             self.writer.log_metrics(state.global_step, logs, epoch=state.epoch)
 
     def on_train_end(self, args: Any, state: Any, control: Any, **kwargs: Any) -> None:
-        if getattr(state, "is_world_process_zero", True):
+        if not getattr(state, "is_world_process_zero", True):
+            return
+        if self.finish_on_train_end:
             self.writer.finish("Completed")
+        else:
+            self.writer.flush(phase="post-training")

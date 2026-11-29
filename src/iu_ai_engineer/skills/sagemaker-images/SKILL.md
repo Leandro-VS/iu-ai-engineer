@@ -7,6 +7,15 @@ description: Use quando for preciso escolher a imagem (DLC) de treino ou de infe
 
 Na v1 só são aceitas imagens nativas da AWS que estejam no catálogo gerado do pacote.
 
+## Como executar
+
+- Execute você mesmo os comandos `iu-ai-engineer` com a ferramenta de shell e leia o resultado
+  em `--json`. Não peça ao usuário para rodá-los nem invente a saída.
+- Comandos que geram custo ou mudam recursos na AWS (`submit`, `deploy`, `teardown`): rode
+  primeiro sem `--yes`, mostre o plano e só confirme com o ok do usuário.
+- Se o comando `iu-ai-engineer` não existir, ele se instala com `uv tool install iu-ai-engineer`
+  (é um pacote Python, não npm).
+
 ## Regras
 
 - Nunca escreva URI de imagem, versão de framework ou versão de CUDA de memória.

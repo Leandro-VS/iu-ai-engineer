@@ -9,6 +9,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from iu_ai_engineer.core.config import (
+    DEFAULT_FRAMEWORK,
+    DEFAULT_FRAMEWORK_VERSION,
+    DEFAULT_PY_VERSION,
     JOB_LIMIT_DEFAULTS,
     PROJECT_TAG_KEY,
     SAGEMAKER_MAX_RUN_SECONDS,
@@ -34,29 +37,85 @@ class Limits(BaseModel):
     use_spot: bool = JOB_LIMIT_DEFAULTS.use_spot
 
 
+class Checkpoints(BaseModel):
+    """Checkpoints do treino no S3. Desligados por padrão; o agente recomenda quando ligar."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    save_steps: int = Field(default=200, gt=0, description="Salva a cada N passos")
+    keep_last: int = Field(default=2, ge=1, description="Quantos checkpoints manter")
+
+
+class Framework(BaseModel):
+    """Framework da DLC; usado para resolver a imagem quando image_uri não é informado."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Literal["pytorch"] = DEFAULT_FRAMEWORK
+    version: str = DEFAULT_FRAMEWORK_VERSION
+    py_version: str = DEFAULT_PY_VERSION
+
+
 class JobSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=JOB_NAME_PATTERN, description="Nome do training job")
     project: str = Field(min_length=1, description="Nome do projeto, vira tag obrigatória")
     task: Task
-    base_model: str = Field(min_length=1, description="ID do modelo base (ex.: Hugging Face)")
+    base_model: str = Field(
+        min_length=1,
+        description="ID do modelo no Hugging Face Hub (org/nome) ou URI s3:// de um modelo",
+    )
+    base_model_revision: str = Field(
+        default="main", description="Branch, tag ou commit do Hub; ignorado para s3://"
+    )
+    use_model_cache: bool = Field(
+        default=True, description="Para modelos do Hub, usar o cache central em models/"
+    )
     train_data: str = Field(description="URI s3:// do dataset de treino")
     validation_data: str | None = None
     instance_type: str
     instance_count: int = Field(default=1, ge=1)
+    framework: Framework = Field(default_factory=Framework)
     image_uri: str | None = Field(
-        default=None, description="Resolvido por `iu-ai-engineer images resolve`"
+        default=None, description="URI da DLC; se vazio, é resolvido a partir de `framework`"
     )
+    execution_role: str | None = Field(
+        default=None, description="ARN da execution role do SageMaker"
+    )
+    source_dir: str = Field(default=".", description="Pasta do código, relativa ao job.yaml")
+    entry_point: str = Field(default="train.py", description="Script de treino em source_dir")
     tracking_bucket: str | None = None
     hyperparameters: dict[str, str | int | float | bool] = Field(default_factory=dict)
     limits: Limits = Field(default_factory=Limits)
+    checkpoints: Checkpoints = Field(default_factory=Checkpoints)
 
     @field_validator("train_data", "validation_data")
     @classmethod
     def _must_be_s3(cls, value: str | None) -> str | None:
         if value is not None and not value.startswith("s3://"):
             raise ValueError("precisa ser uma URI s3://")
+        return value
+
+    @field_validator("base_model")
+    @classmethod
+    def _hub_id_or_s3(cls, value: str) -> str:
+        if value.startswith("s3://"):
+            return value
+        from iu_ai_engineer.models.cache import validate_model_id
+
+        return validate_model_id(value)
+
+    @property
+    def model_from_s3(self) -> bool:
+        return self.base_model.startswith("s3://")
+
+    @field_validator("execution_role")
+    @classmethod
+    def _must_be_role_arn(cls, value: str | None) -> str | None:
+        if value is not None and not (value.startswith("arn:aws") and ":role/" in value):
+            raise ValueError("precisa ser o ARN de uma role (arn:aws:iam::<conta>:role/<nome>)")
         return value
 
     @field_validator("instance_type")

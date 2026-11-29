@@ -4,13 +4,36 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Tags obrigatórias em todo recurso criado pela ferramenta.
+from iu_ai_engineer import __version__
+
+# Tags obrigatórias em todo recurso criado pela ferramenta:
+# iu-ai-engineer=<versão do pacote que criou o recurso> e project=<nome do projeto>.
 TOOL_TAG_KEY = "iu-ai-engineer"
-TOOL_TAG_VALUE = "true"
+TOOL_TAG_VALUE = __version__
 PROJECT_TAG_KEY = "project"
 
-# Prefixo dos runs no bucket de tracking (ver contrato em docs/design.md).
-RUNS_PREFIX = "runs"
+# Prefixos no bucket único do projeto (ver docs/design.md).
+RUNS_PREFIX = "runs"  # tracking dos jobs
+DATASETS_PREFIX = "datasets"
+MODELS_PREFIX = "models"  # cache central de modelos; só a execution role escreve aqui
+SAGEMAKER_PREFIX = "sagemaker"  # código e saídas enviados pelo SDK
+
+# Job de cache de modelos: training job em CPU que baixa do Hub e grava em models/.
+CACHE_JOB_INSTANCE_TYPE = "ml.m5.xlarge"
+CACHE_JOB_MAX_RUN_SECONDS = 3600
+
+# Modelos acima disso entram no job em FastFile (streaming) em vez de File (cópia antes do treino).
+FASTFILE_THRESHOLD_BYTES = 10 * 1024**3
+
+# Execution role do training job quando o job.yaml não define `execution_role`.
+# TODO(validar): usar a role do permission set (AWSReservedSSO) como default, se ela puder
+# ser passada ao SageMaker; teste adiado na F0.
+EXECUTION_ROLE_ENV = "IU_AI_ENGINEER_EXECUTION_ROLE"
+
+# Framework default para resolver a imagem DLC quando o job.yaml não traz image_uri.
+DEFAULT_FRAMEWORK = "pytorch"
+DEFAULT_FRAMEWORK_VERSION = "2.8.0"
+DEFAULT_PY_VERSION = "py312"
 
 # TODO(adiado): nome do bucket default de tracking. Por enquanto o usuário
 # informa o bucket com --bucket, no job.yaml ou em IU_AI_ENGINEER_TRACKING_BUCKET.

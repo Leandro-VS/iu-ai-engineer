@@ -1,13 +1,23 @@
 # Exemplo de job.yaml para um SFT com LoRA.
 # Valide com: iu-ai-engineer validate examples/lora-sft/job.yaml --bucket <seu-bucket>
+# Plano (dry-run): iu-ai-engineer estimate examples/lora-sft/job.yaml --bucket <seu-bucket>
 name: qwen-lora-exemplo
 project: exemplo
 task: sft-lora
-base_model: Qwen/Qwen2.5-0.5B-Instruct
+base_model: Qwen/Qwen2.5-0.5B-Instruct   # ID do Hub ou URI s3://
+base_model_revision: main                 # branch, tag ou commit do Hub
+use_model_cache: true                     # usa o cache central em models/ (padrão)
 train_data: s3://SEU-BUCKET/datasets/exemplo/train.jsonl
 instance_type: ml.g5.xlarge
 instance_count: 1
-# image_uri: preenchido por `iu-ai-engineer images resolve`
+framework:                                # resolve a imagem DLC se image_uri estiver vazio
+  name: pytorch
+  version: 2.8.0
+  py_version: py312
+# image_uri: fixa uma DLC específica (sobrepõe framework)
+# execution_role: arn:aws:iam::<conta>:role/<role>   # ou IU_AI_ENGINEER_EXECUTION_ROLE
+source_dir: .
+entry_point: train.py
 hyperparameters:
   epochs: 1
   learning_rate: 0.0002
@@ -18,3 +28,7 @@ limits:
   max_run_seconds: 3600
   max_cost_usd: 10
   use_spot: false
+checkpoints:                              # desligados por padrão
+  enabled: false
+  save_steps: 200
+  keep_last: 2

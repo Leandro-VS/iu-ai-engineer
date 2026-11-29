@@ -38,6 +38,19 @@ def test_chunks_status_and_done():
     assert json.loads(s3.objects["b/runs/job-1/_DONE"])["status"] == "Completed"
 
 
+def test_log_json_and_invalid_names():
+    s3 = FakeS3()
+    writer = S3RunWriter("b", "job-1", s3_client=s3)
+    writer.log_json("eval/summary.json", {"final_loss": 0.5})
+    assert json.loads(s3.objects["b/runs/job-1/eval/summary.json"]) == {"final_loss": 0.5}
+    for bad in ("/abs.json", "../fora.json", "eval/../../x.json"):
+        try:
+            writer.log_json(bad, {})
+        except ValueError:
+            continue
+        raise AssertionError(f"deveria rejeitar {bad}")
+
+
 def test_from_env(monkeypatch):
     monkeypatch.setenv("IU_AI_ENGINEER_TRACKING_BUCKET", "bucket-x")
     monkeypatch.setenv("TRAINING_JOB_NAME", "job-x")

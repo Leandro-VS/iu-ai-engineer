@@ -1,0 +1,193 @@
+# Setup da conta AWS pessoal de teste
+
+Caminho usado na conta de teste: usuário IAM com `aws login` (sem access keys e sem AWS
+Organizations), uma role que simula o cientista e os recursos do projeto em `us-east-1`.
+Quotas, preços e recursos são por região.
+
+| Nome | O que é |
+| --- | --- |
+| `leandro-admin` | Usuário IAM admin e profile da AWS CLI usado para montar o ambiente |
+| `iu-data-scientist` | Role com as permissões do cientista |
+| `iu-ds` | Profile da AWS CLI que assume a `iu-data-scientist` a partir do `leandro-admin` |
+| `iu-ai-engineer-tracking-<ACCOUNT_ID>` | Bucket de tracking (métricas, datasets, código e modelos) |
+| `iu-ai-engineer-sagemaker-exec` | Execution role que o SageMaker assume para rodar os jobs |
+
+## 1. Proteger a conta e controlar custo (console, como root)
+
+1. **MFA no root:** canto superior direito → *Security credentials* → *Assign MFA device*.
+   Não crie access keys para o root.
+2. **Billing para usuários IAM:** *Account* → *IAM user and role access to Billing information* → *Activate*.
+3. **Budget:** *Billing and Cost Management* → *Budgets* → *Monthly cost budget* (ex.: US$ 30,
+   alertas em 50%, 80% e 100%).
+
+## 2. Usuário IAM admin
+
+*IAM* → *Users* → *Create user* → `leandro-admin` → marque *Provide user access to the AWS
+Management Console* → senha → anexe `AdministratorAccess` → crie. Depois, em *Security
+credentials* do usuário, registre o MFA. Daqui em diante, não use mais o root.
+
+## 3. AWS CLI com `aws login` (sem access keys)
+
+O `aws login` exige AWS CLI 2.32 ou mais recente e gera credenciais temporárias renovadas
+automaticamente a partir do login do console.
+
+```bash
+brew install awscli               # ou brew upgrade awscli
+aws --version                     # >= 2.32
+```
+
+A página que o `aws login` abre pode oferecer só o login de root. Para usar o usuário IAM:
+
+1. No navegador, saia do root e entre como `leandro-admin` pela URL da conta:
+   `https://<ACCOUNT_ID>.signin.aws.amazon.com/console`
+2. No terminal:
+   ```bash
+   aws login --profile leandro-admin          # escolha a sessão do leandro-admin
+   aws sts get-caller-identity --profile leandro-admin   # deve terminar em :user/leandro-admin
+   ```
+
+Se o `Arn` terminar em `:root`, refaça com `aws logout --profile leandro-admin` e repita.
+Root não pode assumir roles, então o passo 5 falharia.
+
+O pacote depende de `boto3[crt]` porque o boto3 só lê o `login_session` do `aws login` com o `awscrt`.
+
+## 4. Política e role do cientista
+
+*IAM* → *Policies* → *Create policy* → aba *JSON* → cole a política abaixo trocando
+`<ACCOUNT_ID>` (12 dígitos, sem traços) → salve como `iu-ai-engineer-data-scientist`.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "SageMaker", "Effect": "Allow", "Action": "sagemaker:*", "Resource": "*"},
+    {"Sid": "TrackingBucket", "Effect": "Allow",
+     "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket"],
+     "Resource": ["arn:aws:s3:::iu-ai-engineer-tracking-<ACCOUNT_ID>",
+                  "arn:aws:s3:::iu-ai-engineer-tracking-<ACCOUNT_ID>/*"]},
+    {"Sid": "TrainingLogs", "Effect": "Allow",
+     "Action": ["logs:GetLogEvents", "logs:FilterLogEvents", "logs:DescribeLogStreams"],
+     "Resource": "*"},
+    {"Sid": "ReadQuotas", "Effect": "Allow",
+     "Action": ["servicequotas:GetServiceQuota", "servicequotas:ListServiceQuotas"],
+     "Resource": "*"},
+    {"Sid": "ReadPrices", "Effect": "Allow", "Action": "pricing:GetProducts", "Resource": "*"},
+    {"Sid": "PassExecutionRole", "Effect": "Allow", "Action": "iam:PassRole",
+     "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/iu-ai-engineer-sagemaker-exec",
+     "Condition": {"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}}}
+  ]
+}
+```
+
+*IAM* → *Roles* → *Create role* → *AWS account* → *This account* → anexe
+`iu-ai-engineer-data-scientist` → nome `iu-data-scientist`.
+
+Profile `iu-ds`:
+
+```bash
+aws configure set role_arn arn:aws:iam::<ACCOUNT_ID>:role/iu-data-scientist --profile iu-ds
+aws configure set source_profile leandro-admin --profile iu-ds
+aws configure set region us-east-1 --profile iu-ds
+AWS_PROFILE=iu-ds aws sts get-caller-identity       # assumed-role/iu-data-scientist/...
+AWS_PROFILE=iu-ds uv run iu-ai-engineer doctor      # na raiz do repo
+```
+
+Plano B, se alguma ferramenta não entender o profile:
+`eval "$(aws configure export-credentials --profile iu-ds --format env)"` (e depois
+`unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN`).
+
+## 5. Quotas de GPU
+
+Confira antes de pedir aumento: a conta de teste já veio com quota para g4dn, g5 e g6.
+
+```bash
+export AWS_PAGER=""
+aws service-quotas list-service-quotas --service-code sagemaker \
+  --region us-east-1 --profile leandro-admin \
+  --query "Quotas[?(contains(QuotaName,'ml.g4dn.') || contains(QuotaName,'ml.g5.') || contains(QuotaName,'ml.g6.')) && (contains(QuotaName,'.xlarge for') || contains(QuotaName,'.2xlarge for')) && (contains(QuotaName,'training job usage') || contains(QuotaName,'endpoint usage'))].[QuotaName,Value] | sort_by(@, &[0])" \
+  --output table
+```
+
+**Atenção em conta nova:** o valor que o Service Quotas mostra pode não ser o limite que o
+SageMaker aplica. Na conta de teste, a tabela mostrava `ml.m5.xlarge for training job usage` = 15,
+mas o `CreateTrainingJob` recusou com `ResourceLimitExceeded ... is 0 Instances`. O teste real é
+submeter um job (uma recusa não custa nada). Se o limite efetivo for 0 e o Service Quotas já
+mostrar um valor maior, abra um caso em *AWS Support → Create case → Service limit increase →
+SageMaker*, informando região, instâncias e o erro.
+
+Instância padrão dos testes: **ml.g6.xlarge** (L4, ~22 GiB, suporta bf16). Mais barata:
+**ml.g4dn.xlarge** (T4, 16 GiB, sem bf16). Se alguma quota estiver em 0, peça aumento:
+
+```bash
+aws service-quotas list-aws-default-service-quotas --service-code sagemaker --region us-east-1 \
+  --profile leandro-admin --query "Quotas[?QuotaName=='ml.g6.xlarge for training job usage'].QuotaCode" --output text
+aws service-quotas request-service-quota-increase --service-code sagemaker --region us-east-1 \
+  --profile leandro-admin --quota-code <QUOTA_CODE> --desired-value 1
+```
+
+## 6. Bucket de tracking
+
+```bash
+ACCOUNT_ID=$(aws sts get-caller-identity --profile leandro-admin --query Account --output text)
+aws s3 mb "s3://iu-ai-engineer-tracking-${ACCOUNT_ID}" --region us-east-1 --profile leandro-admin
+AWS_PROFILE=iu-ds aws s3 ls "s3://iu-ai-engineer-tracking-${ACCOUNT_ID}"   # não pode dar AccessDenied
+```
+
+Se der `AccessDenied` no `iu-ds`, confira se a política está anexada à role e se os ARNs do
+bucket na política estão com o `<ACCOUNT_ID>` certo.
+
+## 7. Execution role
+
+```bash
+cat > /tmp/trust.json <<'EOF'
+{"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+  "Principal": {"Service": "sagemaker.amazonaws.com"}, "Action": "sts:AssumeRole"}]}
+EOF
+aws iam create-role --role-name iu-ai-engineer-sagemaker-exec \
+  --assume-role-policy-document file:///tmp/trust.json --profile leandro-admin
+# Só para teste. TODO: trocar por política mínima (S3 do bucket, logs, ECR das DLCs).
+aws iam attach-role-policy --role-name iu-ai-engineer-sagemaker-exec \
+  --policy-arn arn:aws:iam::aws:policy/AmazonSageMakerFullAccess --profile leandro-admin
+
+cat > /tmp/s3.json <<EOF
+{"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket"],
+  "Resource": ["arn:aws:s3:::iu-ai-engineer-tracking-${ACCOUNT_ID}",
+               "arn:aws:s3:::iu-ai-engineer-tracking-${ACCOUNT_ID}/*"]}]}
+EOF
+aws iam put-role-policy --role-name iu-ai-engineer-sagemaker-exec \
+  --policy-name tracking-bucket --policy-document file:///tmp/s3.json --profile leandro-admin
+```
+
+Conferir se o `iu-ds` pode entregar a role ao SageMaker (resultado esperado: `["allowed"]`):
+
+```bash
+aws iam simulate-principal-policy --profile leandro-admin \
+  --policy-source-arn arn:aws:iam::${ACCOUNT_ID}:role/iu-data-scientist \
+  --action-names iam:PassRole \
+  --resource-arns arn:aws:iam::${ACCOUNT_ID}:role/iu-ai-engineer-sagemaker-exec \
+  --context-entries ContextKeyName=iam:PassedToService,ContextKeyValues=sagemaker.amazonaws.com,ContextKeyType=string \
+  --query "EvaluationResults[].EvalDecision"
+```
+
+## 8. Primeiro job
+
+Ver `spikes/f0_lora_tracking/README.md`.
+
+## Alternativa: IAM Identity Center
+
+Para reproduzir o login da empresa (permission sets), é preciso ativar o IAM Identity Center
+**com AWS Organizations**: a account instance não suporta permission sets nem acesso a contas.
+Só com ele dá para testar se o SageMaker consegue assumir uma role `AWSReservedSSO_*` como
+execution role. Na conta de teste seguimos sem Organizations, então esse teste fica para a
+conta da empresa (ver `TODO.md`).
+
+## Checklist
+
+- [x] MFA no root e budget
+- [x] `leandro-admin` com `aws login` e profile `iu-ds` funcionando (`doctor` ok)
+- [x] Quotas de GPU conferidas (g4dn, g5 e g6 liberadas)
+- [x] Bucket de tracking acessível pelo `iu-ds`
+- [x] Execution role criada e `iam:PassRole` permitido
+- [ ] Spike F0 rodado
+- [ ] Teste da role `AWSReservedSSO_*` (conta da empresa)

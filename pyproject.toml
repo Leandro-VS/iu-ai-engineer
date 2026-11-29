@@ -5,12 +5,15 @@ description = "Agente MLOps (skills + CLI) e studio local para treinar, acompanh
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "boto3>=1.35",
+  # [crt]: necessário para o provider de credenciais do `aws login` (login_session).
+  "boto3[crt]>=1.35",
+  "huggingface_hub>=0.25",
   "pydantic>=2.7",
   "pyyaml>=6.0",
   "typer>=0.12",
   "opentelemetry-api>=1.27",
-  # TODO(F1): "sagemaker>=3,<4" quando o submit compilar o job.yaml para o ModelTrainer.
+  # SDK v3: resolve a imagem DLC no plano e compila o job.yaml para o ModelTrainer no submit.
+  "sagemaker>=3,<4",
   # TODO(F3): fastapi, uvicorn, mlflow e gradio quando o studio for implementado.
 ]
 
@@ -22,6 +25,10 @@ dev = [
   "pytest>=8",
   "ruff>=0.6",
   "pre-commit>=3.7",
+]
+# Spikes descartáveis (ex.: spikes/f0_lora_tracking). Uso: uv run --group spike ...
+spike = [
+  "sagemaker>=3,<4",
 ]
 
 [build-system]
@@ -40,3 +47,6 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["iu_ai_engineer", "iu_tracking"]

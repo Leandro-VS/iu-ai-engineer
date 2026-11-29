@@ -5,6 +5,15 @@ description: Use quando o usuário quiser testar um modelo treinado com o iu-ai-
 
 # Testar o modelo num endpoint temporário
 
+## Como executar
+
+- Execute você mesmo os comandos `iu-ai-engineer` com a ferramenta de shell e leia o resultado
+  em `--json`. Não peça ao usuário para rodá-los nem invente a saída.
+- Comandos que geram custo ou mudam recursos na AWS (`submit`, `deploy`, `teardown`): rode
+  primeiro sem `--yes`, mostre o plano e só confirme com o ok do usuário.
+- Se o comando `iu-ai-engineer` não existir, ele se instala com `uv tool install iu-ai-engineer`
+  (é um pacote Python, não npm).
+
 ## Regras
 
 - `deploy` gera custo de GPU: mostre a instância, o custo por hora e o TTL, e só rode com

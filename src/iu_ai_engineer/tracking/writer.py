@@ -68,6 +68,12 @@ class S3RunWriter:
     def log_params(self, params: dict[str, Any]) -> None:
         self._put_json("params.json", params)
 
+    def log_json(self, name: str, payload: dict[str, Any]) -> None:
+        """Grava um JSON avulso no run (ex.: environment.json, eval/summary.json)."""
+        if name.startswith("/") or ".." in name.split("/"):
+            raise ValueError(f"Nome inválido para artefato do run: {name}")
+        self._put_json(name, payload)
+
     def log_metrics(
         self, step: int, metrics: dict[str, float], *, epoch: float | None = None
     ) -> None:

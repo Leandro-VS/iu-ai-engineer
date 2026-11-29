@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import Any
 
@@ -30,12 +31,20 @@ def describe_credentials(profile: str | None = None, region: str | None = None) 
         return result
 
     result["region"] = session.region_name
-    credentials = session.get_credentials()
+    try:
+        credentials = session.get_credentials()
+    except Exception as exc:  # ex.: MissingDependencyException do provider do `aws login`
+        result["error"] = f"Não foi possível carregar as credenciais: {exc}"
+        return result
     if credentials is None:
         result["error"] = "Nenhuma credencial encontrada (nem env vars, nem profile da AWS CLI)."
         return result
 
     result["source"] = credentials.method
+    # Credenciais de assume-role são carregadas sob demanda: sem isso _expiry_time fica None.
+    # Se falhar, o erro real aparece no STS logo abaixo.
+    with contextlib.suppress(Exception):
+        credentials.get_frozen_credentials()
     expiry = getattr(credentials, "_expiry_time", None)
     result["expires_at"] = expiry.isoformat() if expiry else None
 

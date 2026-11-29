@@ -5,6 +5,15 @@ description: Use quando um training job do iu-ai-engineer falhar, travar ou fica
 
 # Diagnosticar um training job
 
+## Como executar
+
+- Execute você mesmo os comandos `iu-ai-engineer` com a ferramenta de shell e leia o resultado
+  em `--json`. Não peça ao usuário para rodá-los nem invente a saída.
+- Comandos que geram custo ou mudam recursos na AWS (`submit`, `deploy`, `teardown`): rode
+  primeiro sem `--yes`, mostre o plano e só confirme com o ok do usuário.
+- Se o comando `iu-ai-engineer` não existir, ele se instala com `uv tool install iu-ai-engineer`
+  (é um pacote Python, não npm).
+
 ## Passos
 
 1. `iu-ai-engineer --json status <job>` para ver o estado e o `FailureReason`.

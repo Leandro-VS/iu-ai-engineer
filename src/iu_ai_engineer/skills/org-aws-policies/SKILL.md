@@ -10,7 +10,7 @@ O core aplica estas regras em todo `submit` e `deploy`. A skill só explica o mo
 | Regra | Valor | Motivo |
 | --- | --- | --- |
 | Instâncias permitidas | As disponíveis na conta e na região default, com quota livre | Evitar jobs que nunca saem da fila |
-| Tags obrigatórias | `iu-ai-engineer` e `project` (nome do projeto) | Rastrear custo e recursos criados pela ferramenta |
+| Tags obrigatórias | `iu-ai-engineer=<versão do pacote>` e `project=<nome do projeto>` | Rastrear custo, recursos criados pela ferramenta e qual versão os criou |
 | Execution role | A role do permission set usado no login da AWS CLI | Mesmas permissões do usuário, sem role extra |
 | Criptografia | Sem KMS na v1 | Decisão de escopo |
 | Limites da run | Defaults de duração máxima, teto de custo e spot com checkpoint | O usuário aprova ou edita antes de cada run |

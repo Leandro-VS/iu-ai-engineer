@@ -1,0 +1,4 @@
+# Instalado dentro do training job. O torch já vem na DLC: não reinstalar.
+transformers>=4.46,<5
+peft>=0.13
+accelerate>=1.0
