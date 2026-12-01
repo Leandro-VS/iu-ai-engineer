@@ -1,7 +1,8 @@
 # iu-ai-engineer
 
-Agente MLOps (skills + CLI) e studio local para cientistas de dados criarem, acompanharem
-e testarem fine-tunings de LLM no SageMaker Training Job, sem passar pelo console da AWS.
+Agente MLOps (skills + CLI) e studio local para cientistas de dados e engenheiros de machine
+learning criarem, acompanharem e testarem fine-tunings de LLM no SageMaker Training Job, sem
+passar pelo console da AWS.
 
 O design completo está em [`docs/design.md`](docs/design.md). Pendências e itens adiados
 estão em [`TODO.md`](TODO.md). Para montar uma conta AWS de teste, veja

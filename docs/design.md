@@ -4,11 +4,11 @@
 
 ## Visão geral
 
-O `iu-ai-engineer` é um único pacote Python que leva um agente MLOps (como skills para o harness que o cientista já usa) e um app local, o `iu-ai-engineer studio`. Com ele, cientistas de dados criam, acompanham e testam fine-tunings de LLM no SageMaker Training Job sem passar pelo console da AWS.
+O `iu-ai-engineer` é um único pacote Python que leva um agente MLOps (como skills para o harness que o cientista já usa) e um app local, o `iu-ai-engineer studio`. Com ele, cientistas de dados e engenheiros de machine learning criam, acompanham e testam fine-tunings de LLM no SageMaker Training Job sem passar pelo console da AWS.
 
 **Problema.** Configurar um training job tem opções demais e é manual. Acompanhar o treino pela AWS é ruim. Testar o modelo exige montar um endpoint à mão.
 
-**Público.** Cientistas de dados com pouca familiaridade com AWS, inclusive com o login por credenciais.
+**Público.** Cientistas de dados e engenheiros de machine learning, inclusive quem tem pouca familiaridade com AWS e com o login por credenciais.
 
 **Princípios de design**
 
