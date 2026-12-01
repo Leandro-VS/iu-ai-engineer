@@ -269,3 +269,4 @@ flowchart TB
 | Agente pular a confirmação antes de `--yes` | Política e teto de custo no core; aprovação de shell do harness |
 | Role do permission set como execution role | Validar na F0; fallback: role dedicada + `iam:PassRole` |
 | Skills duplicadas no OpenCode | `skills install` grava no menor conjunto de pastas sem duplicação |
+| Conta da empresa diferente da conta de teste (SCPs, KMS, VPC, proxy) | Teste final na conta da empresa; riscos listados por fase em `TODO.md` |

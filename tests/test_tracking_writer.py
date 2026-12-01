@@ -56,3 +56,25 @@ def test_from_env(monkeypatch):
     monkeypatch.setenv("TRAINING_JOB_NAME", "job-x")
     writer = S3RunWriter.from_env(s3_client=FakeS3())
     assert writer.base_key == "runs/job-x"
+
+
+def test_total_steps_goes_to_status():
+    import json as _json
+
+    class S3:
+        def __init__(self):
+            self.put = {}
+
+        def put_object(self, Bucket, Key, Body, ContentType):  # noqa: N803
+            self.put[Key] = _json.loads(Body)
+
+    from iu_ai_engineer.tracking.writer import S3RunWriter
+
+    s3 = S3()
+    writer = S3RunWriter("b", "j", s3_client=s3)
+    writer.set_total_steps(150)
+    writer.heartbeat("training")
+    assert s3.put["runs/j/status.json"]["max_steps"] == 150
+    writer.set_total_steps(-1)
+    writer.heartbeat()
+    assert s3.put["runs/j/status.json"]["max_steps"] is None

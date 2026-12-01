@@ -47,6 +47,22 @@ class Checkpoints(BaseModel):
     keep_last: int = Field(default=2, ge=1, description="Quantos checkpoints manter")
 
 
+class WarmPool(BaseModel):
+    """Warm pool: mantém a máquina ligada após o job para o próximo job compatível reaproveitar.
+
+    Desligado por padrão (0). A AWS cobra a instância e o disco durante o tempo de espera e não
+    suporta warm pool com spot.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep_alive_minutes: int = Field(default=0, ge=0, le=60, description="0 = desligado")
+
+    @property
+    def enabled(self) -> bool:
+        return self.keep_alive_minutes > 0
+
+
 class Framework(BaseModel):
     """Framework da DLC; usado para resolver a imagem quando image_uri não é informado."""
 
@@ -90,6 +106,7 @@ class JobSpec(BaseModel):
     hyperparameters: dict[str, str | int | float | bool] = Field(default_factory=dict)
     limits: Limits = Field(default_factory=Limits)
     checkpoints: Checkpoints = Field(default_factory=Checkpoints)
+    warm_pool: WarmPool = Field(default_factory=WarmPool)
 
     @field_validator("train_data", "validation_data")
     @classmethod

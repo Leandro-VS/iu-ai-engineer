@@ -8,6 +8,7 @@ from iu_ai_engineer.core.plan import (
     ModelStatus,
     Price,
     Resolved,
+    WarmPoolPool,
     build_plan,
     diff,
     render_plan,
@@ -37,6 +38,7 @@ class FakeEnv:
         self.prices = overrides.get("prices", {"ml.g5.xlarge": 1.41, "ml.m5.xlarge": 0.23})
         self.last = overrides.get("last")
         self.missing = overrides.get("missing", {})
+        self.pools = overrides.get("pools", [])
 
     def identity(self):
         return self.identity_value
@@ -56,6 +58,9 @@ class FakeEnv:
 
     def check_data(self, uri):
         return self.missing.get(uri)
+
+    def available_warm_pools(self):
+        return self.pools
 
 
 def make_spec(**overrides) -> JobSpec:
@@ -133,19 +138,30 @@ def test_cache_miss_adds_cache_job_cost_and_large_model_uses_fastfile():
     assert build_plan(make_spec(), FakeEnv(model=big)).model.input_mode == "FastFile"
 
 
-def test_diff_vs_defaults_and_last_run():
-    spec = make_spec(limits={"max_run_seconds": 3600, "max_cost_usd": 10, "use_spot": False})
+def test_diff_vs_template_and_last_run():
+    spec = make_spec(
+        limits={"max_run_seconds": 7200, "max_cost_usd": 10, "use_spot": False},
+        hyperparameters={
+            "epochs": 2,
+            "learning_rate": 0.0002,
+            "lora_r": 16,
+            "lora_alpha": 32,
+            "per_device_train_batch_size": 4,
+        },
+    )
     last_spec = make_spec(hyperparameters={"epochs": 3, "learning_rate": 0.0002})
     env = FakeEnv(last=("qwen-lora-20261128-120000", {"spec": last_spec.model_dump(mode="json")}))
     plan = build_plan(spec, env)
 
-    changed = {c.key for c in plan.diff_vs_defaults}
-    assert {"limits.max_run_seconds", "limits.use_spot", "execution_role"} <= changed
-    assert "name" not in changed
+    changed = {c.key: (c.before, c.after) for c in plan.diff_vs_template}
+    assert changed["limits.max_run_seconds"] == (3600, 7200)
+    assert changed["hyperparameters.epochs"] == (1, 2)
+    assert "execution_role" in changed  # o template não define role
+    assert not {"name", "project", "base_model", "train_data", "instance_type"} & changed.keys()
 
     assert plan.last_run == "qwen-lora-20261128-120000"
     keys = {c.key: (c.before, c.after) for c in plan.diff_vs_last_run}
-    assert keys["hyperparameters.epochs"] == (3, 1)
+    assert keys["hyperparameters.epochs"] == (3, 2)
 
 
 def test_diff_reports_added_and_removed_keys():
@@ -175,3 +191,47 @@ def test_spot_without_checkpoints_warns_and_checkpoints_default_off():
     assert not any("Spot sem checkpoints" in w for w in plan_on.warnings)
     assert "a cada 50 passos" in render_plan(plan_on)
     assert plan_on.hash != plan.hash
+
+
+def test_warm_pool_off_by_default_and_blocks_with_spot():
+    plan = build_plan(make_spec(), FakeEnv())
+    assert plan.warm_pool is None
+    assert "Warm pool:     desligado" in render_plan(plan)
+
+    spot = make_spec(warm_pool={"keep_alive_minutes": 30})  # use_spot é true por padrão
+    assert "warm-pool-spot" in {v["rule"] for v in build_plan(spot, FakeEnv()).violations}
+
+
+def test_warm_pool_cost_and_limit():
+    limits = {"max_run_seconds": 3600, "max_cost_usd": 10, "use_spot": False}
+    spec = make_spec(limits=limits, warm_pool={"keep_alive_minutes": 30})
+    plan = build_plan(spec, FakeEnv())
+    assert plan.ready, plan.violations
+    assert plan.cost.warm_pool_idle_usd == pytest.approx(0.70)  # 30 min × US$ 1,41/h
+    assert "30 min após o job" in render_plan(plan)
+
+    tight = make_spec(limits={**limits, "max_cost_usd": 2}, warm_pool={"keep_alive_minutes": 60})
+    rules = [v["rule"] for v in build_plan(tight, FakeEnv()).violations]
+    assert rules == ["cost-limit"]
+
+
+def test_warm_pool_reuse_and_other_pools():
+    limits = {"max_run_seconds": 3600, "max_cost_usd": 10, "use_spot": False}
+    same = WarmPoolPool(
+        job_name="qwen-lora-old",
+        instance_type="ml.g5.xlarge",
+        instance_count=1,
+        volume_size_gb=50,
+        role_arn=ROLE,
+    )
+    other = WarmPoolPool(
+        job_name="outro-job",
+        instance_type="ml.g4dn.xlarge",
+        instance_count=1,
+        volume_size_gb=50,
+        role_arn=ROLE,
+    )
+    plan = build_plan(make_spec(limits=limits), FakeEnv(pools=[same, other]))
+    assert plan.warm_pool.reuse_from == "qwen-lora-old"
+    assert plan.warm_pool.other_available == ["outro-job"]
+    assert any("seguem cobrando" in w for w in plan.warnings)

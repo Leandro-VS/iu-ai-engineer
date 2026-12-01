@@ -11,7 +11,7 @@ from iu_ai_engineer.aws.credentials import describe_credentials
 from iu_ai_engineer.aws.pricing import training_price
 from iu_ai_engineer.core.config import RUNS_PREFIX
 from iu_ai_engineer.core.job_spec import JobSpec
-from iu_ai_engineer.core.plan import Identity, ModelStatus, Price, Resolved
+from iu_ai_engineer.core.plan import Identity, ModelStatus, Price, Resolved, WarmPoolPool
 from iu_ai_engineer.models import cache
 
 PLAN_FILE = "plan.json"  # gravado pelo submit no prefixo do run
@@ -46,6 +46,19 @@ class AwsPlanEnvironment:
         )
 
     def resolve_image(self, spec: JobSpec, region: str | None) -> Resolved:
+        fw = spec.framework
+        return self.resolve_image_for(
+            fw.name, fw.version, fw.py_version, spec.instance_type, region
+        )
+
+    def resolve_image_for(
+        self,
+        framework: str,
+        version: str,
+        py_version: str,
+        instance_type: str,
+        region: str | None,
+    ) -> Resolved:
         # TODO(F2): resolver pelo catálogo gerado (catalogs/image_catalog.json).
         if not region:
             return Resolved(value=None, source="região AWS não definida")
@@ -58,11 +71,11 @@ class AwsPlanEnvironment:
             return Resolved(value=None, source="SDK do SageMaker não instalado")
         try:
             uri = image_uris.retrieve(
-                spec.framework.name,
+                framework,
                 region=region,
-                version=spec.framework.version,
-                py_version=spec.framework.py_version,
-                instance_type=spec.instance_type,
+                version=version,
+                py_version=py_version,
+                instance_type=instance_type,
                 image_scope="training",
             )
         except Exception as exc:
@@ -143,3 +156,23 @@ class AwsPlanEnvironment:
                 return "bucket não existe"
             return f"não foi possível verificar: {exc}"
         return None if found else "nenhum arquivo nesse prefixo"
+
+    def available_warm_pools(self) -> list[WarmPoolPool]:
+        sm = self._boto().client("sagemaker")
+        summaries = sm.list_training_jobs(WarmPoolStatusEquals="Available", MaxResults=20).get(
+            "TrainingJobSummaries", []
+        )
+        pools = []
+        for item in summaries:
+            job = sm.describe_training_job(TrainingJobName=item["TrainingJobName"])
+            res = job.get("ResourceConfig", {})
+            pools.append(
+                WarmPoolPool(
+                    job_name=job["TrainingJobName"],
+                    instance_type=res.get("InstanceType", ""),
+                    instance_count=res.get("InstanceCount", 1),
+                    volume_size_gb=res.get("VolumeSizeInGB", 0),
+                    role_arn=job.get("RoleArn", ""),
+                )
+            )
+        return pools

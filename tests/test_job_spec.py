@@ -8,7 +8,7 @@ from iu_ai_engineer.core.config import JOB_LIMIT_DEFAULTS
 from iu_ai_engineer.core.job_spec import JobSpec, load_job_spec
 from iu_ai_engineer.core.policies import validate_job
 
-EXAMPLE = Path(__file__).parents[1] / "examples" / "lora-sft" / "job.yaml"
+EXAMPLE = Path(__file__).parents[1] / "src/iu_ai_engineer/templates/lora-sft/job.yaml"
 
 
 def _spec(**overrides):

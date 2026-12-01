@@ -1,6 +1,6 @@
-# Exemplo de job.yaml para um SFT com LoRA.
-# Valide com: iu-ai-engineer validate examples/lora-sft/job.yaml --bucket <seu-bucket>
-# Plano (dry-run): iu-ai-engineer estimate examples/lora-sft/job.yaml --bucket <seu-bucket>
+# Config do job (SFT com LoRA), criada por `iu-ai-engineer init`.
+# Editar: à mão, pelo agente ou com `iu-ai-engineer set chave=valor`.
+# Revisar o plano: `iu-ai-engineer estimate`. Submeter: `iu-ai-engineer submit`.
 name: qwen-lora-exemplo
 project: exemplo
 task: sft-lora
@@ -32,3 +32,5 @@ checkpoints:                              # desligados por padrão
   enabled: false
   save_steps: 200
   keep_last: 2
+warm_pool:                                # desligado por padrão (0); máx. 60 min, sem spot
+  keep_alive_minutes: 0

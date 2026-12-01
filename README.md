@@ -65,10 +65,10 @@ src/iu_ai_engineer/
   mcp/         opcional (pós-v1)
   models/      cache central de modelos (chave, verificação, job de cache)
   catalogs/    catálogo de imagens gerado (F2)
+  templates/   template do `init` (job.yaml, train.py, requirements.txt)
   skills/      skills instaladas pelo `skills install`
 knowledge/     fontes, scripts de catálogo/receitas e evals
 infra/         Terraform (bucket, reaper, role)
-examples/      job.yaml de exemplo
 spikes/        experimentos descartáveis (ex.: spike F0 de tracking)
 docs/          design do projeto
 ```

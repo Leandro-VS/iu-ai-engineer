@@ -10,7 +10,6 @@ Fluxo:
 from __future__ import annotations
 
 import json
-import math
 import shutil
 import tempfile
 import warnings
@@ -24,11 +23,14 @@ from iu_ai_engineer.aws.plan_env import PLAN_FILE, AwsPlanEnvironment
 from iu_ai_engineer.core.config import (
     CACHE_JOB_INSTANCE_TYPE,
     CACHE_JOB_MAX_RUN_SECONDS,
+    DEFAULT_FRAMEWORK,
+    DEFAULT_FRAMEWORK_VERSION,
+    DEFAULT_PY_VERSION,
     RUNS_PREFIX,
     SAGEMAKER_PREFIX,
 )
 from iu_ai_engineer.core.job_spec import JobSpec
-from iu_ai_engineer.core.plan import Plan
+from iu_ai_engineer.core.plan import Plan, volume_size_gb
 from iu_ai_engineer.models import cache
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -40,8 +42,8 @@ SOURCE_IGNORE = shutil.ignore_patterns(
     ".git", ".venv", "venv", "__pycache__", "*.pyc", ".ipynb_checkpoints", ".DS_Store", "job.yaml"
 )
 MAX_SOURCE_BYTES = 50 * 1024**2  # dados e pesos vão por canal, não no código
-BASE_VOLUME_GB = 50
 CHECKPOINT_DIR = "/opt/ml/checkpoints"  # o SageMaker sincroniza esta pasta com o S3
+WARM_POOL_CACHE_DIR = "/opt/ml/sagemaker/warmpoolcache"  # sobrevive entre jobs do mesmo pool
 
 
 class SubmitError(Exception):
@@ -77,16 +79,107 @@ def build_source_dir(source: Path, entry_point: str, target: Path) -> bool:
     return (target / "requirements.txt").is_file()
 
 
-def volume_size_gb(total_bytes: int | None) -> int:
-    if not total_bytes:
-        return BASE_VOLUME_GB
-    return max(BASE_VOLUME_GB, math.ceil(total_bytes * 3 / 1024**3) + 20)
-
-
 def _sdk() -> dict[str, Any]:
+    """Classes do SDK v3, importadas sob demanda (o import é lento e emite SyntaxWarning)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
-    return locals()
+        from sagemaker.core.helper.session_helper import Session
+        from sagemaker.core.shapes import Channel, DataSource, S3DataSource
+        from sagemaker.core.training.configs import (
+            CheckpointConfig,
+            Compute,
+            InputData,
+            SourceCode,
+            StoppingCondition,
+            Tag,
+        )
+        from sagemaker.train import ModelTrainer
+    return {
+        "Session": Session,
+        "Channel": Channel,
+        "DataSource": DataSource,
+        "S3DataSource": S3DataSource,
+        "ModelTrainer": ModelTrainer,
+        "CheckpointConfig": CheckpointConfig,
+        "Compute": Compute,
+        "InputData": InputData,
+        "SourceCode": SourceCode,
+        "StoppingCondition": StoppingCondition,
+        "Tag": Tag,
+    }
+
+
+def run_cache_job_for(
+    *,
+    model_id: str,
+    commit: str,
+    bucket: str,
+    role: str,
+    region: str | None,
+    tags: dict[str, str],
+    env: AwsPlanEnvironment,
+    session: Any = None,
+    log: Callable[[str], None] = print,
+    instance_type: str = CACHE_JOB_INSTANCE_TYPE,
+    total_bytes: int | None = None,
+    wait: bool = True,
+) -> str:
+    """Roda o job de cache (CPU por padrão) que baixa o modelo do Hub e grava em models/.
+
+    Com wait=True, espera terminar e confere o `_COMPLETE`. Devolve o nome do job.
+    """
+    sdk = _sdk()
+    if session is None:
+        session = sdk["Session"](
+            boto_session=env.boto_session,
+            default_bucket=bucket,
+            default_bucket_prefix=SAGEMAKER_PREFIX,
+        )
+    prefix = cache.cache_prefix(model_id, commit)
+    patterns = cache.select_allow_patterns(cache.list_repo_files(model_id, commit))
+    image = env.resolve_image_for(
+        DEFAULT_FRAMEWORK, DEFAULT_FRAMEWORK_VERSION, DEFAULT_PY_VERSION, instance_type, region
+    )
+    if image.value is None:
+        raise SubmitError(f"Imagem do job de cache não resolvida: {image.source}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy2(FILL_JOB_SCRIPT, Path(tmp) / "fill_job.py")
+        (Path(tmp) / "requirements.txt").write_text("huggingface_hub>=0.25\n")
+        trainer = sdk["ModelTrainer"](
+            sagemaker_session=session,
+            role=role,
+            base_job_name="iu-model-cache",
+            training_image=image.value,
+            source_code=sdk["SourceCode"](
+                source_dir=tmp, entry_script="fill_job.py", requirements="requirements.txt"
+            ),
+            compute=sdk["Compute"](
+                instance_type=instance_type,
+                instance_count=1,
+                volume_size_in_gb=volume_size_gb(total_bytes) if total_bytes else 100,
+            ),
+            stopping_condition=sdk["StoppingCondition"](
+                max_runtime_in_seconds=CACHE_JOB_MAX_RUN_SECONDS
+            ),
+            environment={
+                "IU_MODEL_ID": model_id,
+                "IU_MODEL_COMMIT": commit,
+                "IU_CACHE_BUCKET": bucket,
+                "IU_CACHE_PREFIX": prefix,
+                "IU_ALLOW_PATTERNS": json.dumps(patterns),
+                "HF_HUB_DISABLE_TELEMETRY": "1",
+            },
+            tags=[sdk["Tag"](key=k, value=v) for k, v in tags.items()],
+        )
+        log(f"Job de cache em {instance_type}" + (" (aguarde)..." if wait else "."))
+        trainer.train(wait=wait, logs=False)
+    job_name = trainer._latest_training_job.training_job_name
+    if wait:
+        if not cache.read_manifest(env.boto_session.client("s3"), bucket, prefix):
+            raise SubmitError(f"O job de cache {job_name} terminou sem gravar o _COMPLETE.")
+        log(f"Modelo cacheado em {cache.s3_uri(bucket, prefix)} (job {job_name}).")
+    return job_name
 
 
 def run_cache_job(
@@ -96,53 +189,20 @@ def run_cache_job(
     session: Any,
     log: Callable[[str], None],
 ) -> str:
-    sdk = _sdk()
-    bucket = plan.tracking_bucket
-    commit = plan.model.commit
-    if not (bucket and commit):
-        raise SubmitError("Cache miss sem bucket ou commit resolvido.")
-    prefix = cache.cache_prefix(spec.base_model, commit)
-    patterns = cache.select_allow_patterns(cache.list_repo_files(spec.base_model, commit))
-    image = env.resolve_image(
-        spec.model_copy(update={"instance_type": CACHE_JOB_INSTANCE_TYPE}), plan.identity.region
+    if not (plan.tracking_bucket and plan.model.commit and plan.execution_role.value):
+        raise SubmitError("Cache miss sem bucket, commit ou role resolvidos.")
+    log("Modelo fora do cache: rodando o job de cache antes do treino.")
+    return run_cache_job_for(
+        model_id=spec.base_model,
+        commit=plan.model.commit,
+        bucket=plan.tracking_bucket,
+        role=plan.execution_role.value,
+        region=plan.identity.region,
+        tags=plan.tags,
+        env=env,
+        session=session,
+        log=log,
     )
-    if image.value is None:
-        raise SubmitError(f"Imagem do job de cache não resolvida: {image.source}")
-
-    log(f"Cache miss: rodando o job de cache em {CACHE_JOB_INSTANCE_TYPE} (aguarde)...")
-    with tempfile.TemporaryDirectory() as tmp:
-        shutil.copy2(FILL_JOB_SCRIPT, Path(tmp) / "fill_job.py")
-        (Path(tmp) / "requirements.txt").write_text("huggingface_hub>=0.25\n")
-        trainer = sdk["ModelTrainer"](
-            sagemaker_session=session,
-            role=plan.execution_role.value,
-            base_job_name="iu-model-cache",
-            training_image=image.value,
-            source_code=sdk["SourceCode"](
-                source_dir=tmp, entry_script="fill_job.py", requirements="requirements.txt"
-            ),
-            compute=sdk["Compute"](
-                instance_type=CACHE_JOB_INSTANCE_TYPE, instance_count=1, volume_size_in_gb=100
-            ),
-            stopping_condition=sdk["StoppingCondition"](
-                max_runtime_in_seconds=CACHE_JOB_MAX_RUN_SECONDS
-            ),
-            environment={
-                "IU_MODEL_ID": spec.base_model,
-                "IU_MODEL_COMMIT": commit,
-                "IU_CACHE_BUCKET": bucket,
-                "IU_CACHE_PREFIX": prefix,
-                "IU_ALLOW_PATTERNS": json.dumps(patterns),
-                "HF_HUB_DISABLE_TELEMETRY": "1",
-            },
-            tags=[sdk["Tag"](key=k, value=v) for k, v in plan.tags.items()],
-        )
-        trainer.train(wait=True, logs=False)
-    job_name = trainer._latest_training_job.training_job_name
-    if not cache.read_manifest(env.boto_session.client("s3"), bucket, prefix):
-        raise SubmitError(f"O job de cache {job_name} terminou sem gravar o _COMPLETE.")
-    log(f"Modelo cacheado em {cache.s3_uri(bucket, prefix)} (job {job_name}).")
-    return job_name
 
 
 def _inputs(spec: JobSpec, plan: Plan, sdk: dict[str, Any]) -> list[Any]:
@@ -220,6 +280,11 @@ def submit_job(
             IU_SAVE_TOTAL_LIMIT=str(spec.checkpoints.keep_last),
         )
 
+    keep_alive = spec.warm_pool.keep_alive_minutes * 60
+    if keep_alive:
+        # Cache persistente do warm pool: o pip install do próximo job reaproveita os pacotes.
+        environment["PIP_CACHE_DIR"] = f"{WARM_POOL_CACHE_DIR}/pip"
+
     source = (job_dir / spec.source_dir).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         has_requirements = build_source_dir(source, spec.entry_point, Path(tmp))
@@ -236,8 +301,9 @@ def submit_job(
             compute=sdk["Compute"](
                 instance_type=spec.instance_type,
                 instance_count=spec.instance_count,
-                volume_size_in_gb=volume_size_gb(plan.model.total_bytes),
+                volume_size_in_gb=plan.config["volume_size_gb"],
                 enable_managed_spot_training=limits.use_spot,
+                keep_alive_period_in_seconds=keep_alive or None,
             ),
             stopping_condition=stopping,
             checkpoint_config=checkpoint,

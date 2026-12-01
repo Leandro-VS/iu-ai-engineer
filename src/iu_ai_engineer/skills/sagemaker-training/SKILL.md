@@ -33,6 +33,9 @@ Toda ação na AWS passa pelo CLI `iu-ai-engineer`. Use sempre `--json` para ler
    o cache central em `models/` é usado por padrão: não baixe o modelo no laptop nem o
    envie ao S3 à mão. Se o modelo ainda não estiver no cache, o `submit` roda um job de
    cache em CPU antes do treino (avise o usuário que a primeira vez demora mais).
+   Para ver o que já está no cache: `iu-ai-engineer --json models list`. Para pré-carregar um
+   modelo antes (ex.: enquanto o usuário prepara o dataset): `iu-ai-engineer --json models
+   cache <org/modelo>` mostra o plano; rode com `--yes` só com o ok do usuário.
 3. **Instância:** só as disponíveis na conta e na região default, com quota livre.
 4. **Dados:** dataset em `s3://`, no formato JSONL (chat ou instruction).
 5. **Custo:** limites default (duração máxima, teto de custo, spot com checkpoint). O usuário
@@ -59,21 +62,45 @@ Para ligar: `checkpoints.enabled: true`. Ajuste `save_steps` para salvar algumas
 treino (o padrão é 200) e `keep_last` para quantos manter (padrão 2). O train.py precisa salvar em
 `IU_CHECKPOINT_DIR` e retomar do último checkpoint; o template já faz isso.
 
+## Warm pool
+
+Desligado por padrão (`warm_pool.keep_alive_minutes: 0`). Mantém a máquina ligada por até 60 min
+depois do job para o próximo job compatível pular o provisionamento e o download da imagem.
+Avise o usuário da recomendação e do motivo, e só edite o `job.yaml` com o ok dele.
+
+- Recomende ligar quando o pedido indica vários jobs em sequência (ajuste de hiperparâmetros,
+  comparação de variantes). Sugira um tempo curto (10 a 20 min) que cubra o intervalo entre jobs.
+- Recomende deixar desligado em job único ou longo.
+- Explique o custo: a AWS cobra instância e disco durante a espera; o plano mostra o valor.
+- Não funciona com spot: ligar o warm pool exige `limits.use_spot: false` (o plano bloqueia).
+- O reaproveitamento só acontece com a mesma role, instância, quantidade e disco. Se o plano
+  mostrar pools disponíveis que não serão reaproveitados, sugira encerrá-los.
+- Ao terminar de iterar: `iu-ai-engineer --json warm-pool list` e, com o ok do usuário,
+  `iu-ai-engineer --json warm-pool stop <job>`.
+
 ## Fluxo
 
-1. `iu-ai-engineer init` para criar `job.yaml` e `train.py` a partir do template.
-2. Ajustar o `job.yaml` conforme as respostas da árvore de decisão.
-3. `iu-ai-engineer images resolve <framework> <instance_type>` e gravar `image_uri`.
+1. `iu-ai-engineer --json init <pasta> --name ... --project ... --model ... --train-data ...
+   --instance-type ...` cria `job.yaml`, `train.py` e `requirements.txt` a partir do template.
+   Não sobrescreve arquivos existentes sem `--force` (só use com o ok do usuário).
+2. Ajustar o `job.yaml` conforme as respostas da árvore de decisão, de preferência com
+   `iu-ai-engineer --json set chave=valor ... --job <pasta>/job.yaml` (valida antes de gravar e
+   preserva os comentários). Ex.: `set hyperparameters.learning_rate=1e-4 limits.use_spot=false`.
+3. A imagem é resolvida a partir de `framework` (versão e Python). Só preencha `image_uri` se o
+   usuário precisar de uma DLC específica.
 4. `iu-ai-engineer --json validate job.yaml`. Se houver violações, corrigir e repetir.
 5. `iu-ai-engineer --json estimate job.yaml` gera o plano. Mostre ao usuário a config completa
    (hiperparâmetros incluídos), custo, limites, cache do modelo, avisos e bloqueios. Se ele quiser
-   mudar algo, edite o `job.yaml` e rode o estimate de novo; nunca mude parâmetros só no comando.
+   mudar algo, use `set` (ou edite o `job.yaml`) e rode o estimate de novo; nunca mude
+   parâmetros só no comando. A seção "Diferente do template" mostra o que já foi mudado.
    Guarde o `hash` do plano aprovado.
 6. Com o ok do usuário: `iu-ai-engineer --json submit job.yaml --yes --plan-hash <hash>`.
    Se der `plan_hash_mismatch`, o job.yaml ou o ambiente mudou: mostre o novo plano e peça o ok
    de novo. Em cache miss, o submit roda antes o job de cache e pode levar alguns minutos.
-7. Indicar `iu-ai-engineer studio` para acompanhar o treino.
+7. Para acompanhar: você usa `iu-ai-engineer --json status <job>` (fase, passo, métricas, custo
+   até agora; no fim, o relatório de tempo e custo). Para o usuário, indique
+   `iu-ai-engineer status <job> --watch` (painel ao vivo no terminal) ou o studio (F3).
 
 ## Exemplo de job.yaml
 
-Veja `examples/lora-sft/job.yaml` no repositório do iu-ai-engineer.
+O template fica em `src/iu_ai_engineer/templates/lora-sft/` (o `init` copia de lá).

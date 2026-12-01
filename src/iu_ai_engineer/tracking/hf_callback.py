@@ -35,6 +35,8 @@ class S3TrackingCallback(TrainerCallback):  # type: ignore[misc,valid-type]
     def on_train_begin(self, args: Any, state: Any, control: Any, **kwargs: Any) -> None:
         if getattr(state, "is_world_process_zero", True):
             self.writer.log_params(args.to_sanitized_dict())
+            self.writer.set_total_steps(getattr(state, "max_steps", None))
+            self.writer.heartbeat("training")
 
     def on_log(
         self, args: Any, state: Any, control: Any, logs: dict | None = None, **kwargs: Any

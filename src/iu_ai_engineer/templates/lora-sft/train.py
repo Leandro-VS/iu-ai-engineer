@@ -185,7 +185,11 @@ def main() -> None:
     timings: dict[str, float | str] = {"script_started_at": utc_iso(script_started)}
     writer = S3RunWriter.from_env(flush_every_steps=2, flush_every_seconds=15)
     writer.heartbeat("starting")
-    writer.log_params({"hyperparameters": HP, "base_model": MODEL_ID, "revision": MODEL_REVISION})
+    # params.json guarda os TrainingArguments (via callback); aqui, o que veio do job.yaml.
+    writer.log_json(
+        "hyperparameters.json",
+        {"hyperparameters": HP, "base_model": MODEL_ID, "revision": MODEL_REVISION},
+    )
     try:
         info = environment_info()
         writer.log_json("environment.json", info)

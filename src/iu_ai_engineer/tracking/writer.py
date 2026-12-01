@@ -51,6 +51,7 @@ class S3RunWriter:
         self._last_flush = time.monotonic()
         self._last_step: int | None = None
         self._last_epoch: float | None = None
+        self._total_steps: int | None = None
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> S3RunWriter:
@@ -88,6 +89,10 @@ class S3RunWriter:
         ):
             self.flush()
 
+    def set_total_steps(self, total: int | None) -> None:
+        """Total de passos do treino, para a barra de progresso do `status --watch`."""
+        self._total_steps = int(total) if total and total > 0 else None
+
     def flush(self, phase: str = "training") -> None:
         if self._buffer:
             self._chunk_seq += 1
@@ -109,6 +114,7 @@ class S3RunWriter:
                 "phase": phase,
                 "step": self._last_step,
                 "epoch": self._last_epoch,
+                "max_steps": self._total_steps,
                 "chunks": self._chunk_seq,
                 "heartbeat": _now_iso(),
             },

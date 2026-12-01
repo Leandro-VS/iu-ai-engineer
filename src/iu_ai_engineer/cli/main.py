@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 
 from iu_ai_engineer import __version__, skills_installer
 from iu_ai_engineer.aws.credentials import describe_credentials
+from iu_ai_engineer.core.config import CACHE_JOB_INSTANCE_TYPE, CACHE_JOB_MAX_RUN_SECONDS
 from iu_ai_engineer.core.job_spec import JobSpec, load_job_spec
 from iu_ai_engineer.core.plan import build_plan, render_plan
 from iu_ai_engineer.core.policies import validate_job
@@ -30,10 +32,14 @@ app = typer.Typer(
 skills_app = typer.Typer(help="Instala e atualiza as skills nos harnesses.", no_args_is_help=True)
 images_app = typer.Typer(help="Catálogo de imagens nativas da AWS (DLCs).", no_args_is_help=True)
 docs_app = typer.Typer(help="Busca no corpus de documentação.", no_args_is_help=True)
+warm_app = typer.Typer(
+    help="Warm pools: máquinas mantidas ligadas entre jobs.", no_args_is_help=True
+)
 models_app = typer.Typer(help="Cache central de modelos no S3 (models/).", no_args_is_help=True)
 app.add_typer(skills_app, name="skills")
 app.add_typer(images_app, name="images")
 app.add_typer(docs_app, name="docs")
+app.add_typer(warm_app, name="warm-pool")
 app.add_typer(models_app, name="models")
 
 JobPath = Annotated[Path, typer.Argument(help="Caminho do job.yaml")]
@@ -183,10 +189,107 @@ def validate(
 # --- Comandos previstos, ainda não implementados -----------------------------
 
 
+def _slug(text: str) -> str:
+    import re
+
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()
+    return slug[:63] or "meu-job"
+
+
 @app.command()
-def init(ctx: typer.Context) -> None:
-    """Cria job.yaml + train.py a partir de um template."""
-    _not_implemented(ctx, "init", "F1")
+def init(
+    ctx: typer.Context,
+    directory: Annotated[Path, typer.Argument(help="Pasta do job (padrão: a atual)")] = Path("."),
+    name: Annotated[str | None, typer.Option(help="Nome do job")] = None,
+    project: Annotated[str | None, typer.Option(help="Projeto (vira a tag project)")] = None,
+    model: Annotated[str | None, typer.Option(help="Modelo base: org/nome do Hub ou s3://")] = None,
+    train_data: Annotated[
+        str | None, typer.Option(help="Dataset de treino (s3://...jsonl)")
+    ] = None,
+    instance_type: Annotated[str | None, typer.Option(help="Instância do treino")] = None,
+    force: Annotated[bool, typer.Option(help="Sobrescreve arquivos existentes.")] = False,
+) -> None:
+    """Cria job.yaml, train.py e requirements.txt a partir do template (SFT com LoRA)."""
+    from iu_ai_engineer.core.job_file import JobFileError, init_job, template_values
+
+    json_mode = bool(ctx.obj and ctx.obj.get("json"))
+    interactive = not json_mode and sys.stdin.isatty()
+    defaults = template_values()
+    folder = directory.resolve()
+
+    def ask(label: str, value: str | None, default: str) -> str:
+        if value is not None:
+            return value
+        return typer.prompt(label, default=default) if interactive else default
+
+    name = _slug(ask("Nome do job", name, _slug(folder.name)))
+    values = {
+        "name": name,
+        "project": ask("Projeto", project, name),
+        "base_model": ask("Modelo base", model, defaults["base_model"]),
+        "train_data": ask("Dataset de treino (s3://)", train_data, defaults["train_data"]),
+        "instance_type": ask("Instância", instance_type, defaults["instance_type"]),
+    }
+    try:
+        written = init_job(folder, values, force=force)
+    except JobFileError as exc:
+        _emit(ctx, {"ok": False, "error": "init_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+
+    warnings = []
+    if values["train_data"] == defaults["train_data"]:
+        warnings.append(
+            "train_data ainda é o exemplo: ajuste com `iu-ai-engineer set train_data=s3://...`."
+        )
+    lines = [f"Job criado em {folder}:"] + [f"  {p.name}" for p in written]
+    lines += [f"Aviso: {w}" for w in warnings]
+    lines += ["Próximo passo: iu-ai-engineer estimate"]
+    _emit(
+        ctx,
+        {
+            "ok": True,
+            "dir": str(folder),
+            "files": [str(p) for p in written],
+            "values": values,
+            "warnings": warnings,
+        },
+        "\n".join(lines),
+    )
+
+
+@app.command("set")
+def set_cmd(
+    ctx: typer.Context,
+    assignments: Annotated[
+        list[str], typer.Argument(help="chave=valor (ex.: limits.use_spot=false)")
+    ],
+    job: Annotated[Path, typer.Option("--job", help="Caminho do job.yaml")] = Path("job.yaml"),
+    dry_run: Annotated[bool, typer.Option(help="Só mostra o que mudaria.")] = False,
+) -> None:
+    """Edita o job.yaml: valida pelo schema antes de gravar e preserva os comentários."""
+    from iu_ai_engineer.core.job_file import JobFileError, parse_assignments, set_values
+
+    try:
+        changes = set_values(job, parse_assignments(assignments), dry_run=dry_run)
+    except (JobFileError, OSError) as exc:
+        _emit(ctx, {"ok": False, "error": "set_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    if not changes:
+        _emit(ctx, {"ok": True, "changes": []}, "Nada mudou: os valores já eram esses.")
+        return
+    verb = "Mudaria" if dry_run else "Alterado"
+    lines = [f"{verb} em {job}:"] + [f"  {k}: {b} → {a}" for k, b, a in changes]
+    if not dry_run:
+        lines.append("Rode o estimate de novo para ver o plano atualizado.")
+    _emit(
+        ctx,
+        {
+            "ok": True,
+            "dry_run": dry_run,
+            "changes": [{"key": k, "before": b, "after": a} for k, b, a in changes],
+        },
+        "\n".join(lines),
+    )
 
 
 def _plan_env(profile: str | None, region: str | None) -> Any:
@@ -305,22 +408,216 @@ def submit(
     )
 
 
-@app.command()
-def status(ctx: typer.Context, job_name: str) -> None:
-    """Status de um training job."""
-    _not_implemented(ctx, "status", "F1")
+def _run_reader(job_name: str, bucket: str | None, profile: str | None, region: str | None):
+    """Leitor do job e do run; os testes trocam por um falso. Devolve (leitor, sessão boto3)."""
+    import boto3
+
+    from iu_ai_engineer.aws.monitor import RunReader
+
+    session = boto3.Session(profile_name=profile, region_name=region)
+    return RunReader(session, job_name, bucket), session
+
+
+def _price(session: Any, instance_type: str | None) -> tuple[float | None, str]:
+    from iu_ai_engineer.aws.pricing import training_price
+
+    if session is None or not instance_type:
+        return None, "indisponível"
+    found = training_price(session, instance_type, session.region_name or "us-east-1")
+    return found.usd_per_hour, found.source
+
+
+def _snapshot_text(snap: dict) -> str:
+    from iu_ai_engineer.aws.job_timing import format_seconds
+
+    cost = "n/d" if snap["cost_usd"] is None else f"US$ {snap['cost_usd']:.4f}"
+    lines = [
+        f"{snap['job_name']}: {snap['phase_label']} ({snap['status']})",
+        f"  Decorrido: {format_seconds(snap['elapsed_seconds'])}   "
+        f"Faturado: {format_seconds(snap['billable_seconds'])}   Custo: {cost}",
+    ]
+    if snap["step"] is not None:
+        total = f"/{snap['max_steps']}" if snap["max_steps"] else ""
+        metrics = "  ".join(
+            f"{k}={snap['metrics'][k]:.4g}"
+            for k in ("loss", "learning_rate", "grad_norm")
+            if k in snap["metrics"]
+        )
+        lines.append(f"  Passo {snap['step']}{total}   {metrics}")
+    if snap["failure_reason"]:
+        lines.append(f"  Falha: {snap['failure_reason']}")
+    return "\n".join(lines)
+
+
+def _watch(reader: Any, session: Any, interval: float) -> tuple[dict, dict]:
+    """Painel ao vivo até o job terminar. Devolve o último describe e o último snapshot."""
+    from rich.console import Group
+    from rich.live import Live
+    from rich.progress import (
+        BarColumn,
+        MofNCompleteColumn,
+        Progress,
+        SpinnerColumn,
+        TextColumn,
+        TimeRemainingColumn,
+    )
+    from rich.text import Text
+
+    from iu_ai_engineer.aws.job_timing import format_seconds
+    from iu_ai_engineer.aws.monitor import snapshot
+
+    job = reader.describe()
+    usd_per_hour, _ = _price(session, job.get("ResourceConfig", {}).get("InstanceType"))
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("[bold]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TextColumn("passos"),
+        TimeRemainingColumn(),
+    )
+    task = progress.add_task("Iniciando", total=None)
+
+    def render(snap: dict) -> Group:
+        cost = "n/d" if snap["cost_usd"] is None else f"US$ {snap['cost_usd']:.4f}"
+        header = Text.assemble(
+            (snap["job_name"], "bold"),
+            f"   decorrido {format_seconds(snap['elapsed_seconds'])}",
+            f"   faturado {format_seconds(snap['billable_seconds'])}",
+            f"   custo até agora {cost}",
+        )
+        metrics = "  ".join(
+            f"{k} {snap['metrics'][k]:.4g}"
+            for k in ("loss", "learning_rate", "grad_norm")
+            if k in snap["metrics"]
+        )
+        epoch = f"época {snap['epoch']:.2f}   " if snap["epoch"] is not None else ""
+        return Group(header, progress, Text(f"{epoch}{metrics}", style="dim"))
+
+    snap: dict = {}
+    with Live(refresh_per_second=8, transient=False) as live:
+        while True:
+            job = reader.describe()
+            reader.poll_metrics()
+            snap = snapshot(job, reader.read_json("status.json"), reader.metrics, usd_per_hour)
+            training = snap["secondary_status"] == "Training"
+            progress.update(
+                task,
+                description=snap["phase_label"],
+                total=snap["max_steps"] if training else None,
+                completed=snap["step"] or 0,
+            )
+            live.update(render(snap))
+            if snap["terminal"]:
+                break
+            time.sleep(interval)
+    return job, snap
 
 
 @app.command()
-def logs(ctx: typer.Context, job_name: str) -> None:
-    """Logs do CloudWatch de um training job."""
-    _not_implemented(ctx, "logs", "F1")
+def status(
+    ctx: typer.Context,
+    job_name: str,
+    watch: Annotated[bool, typer.Option(help="Painel ao vivo até o job terminar.")] = False,
+    interval: Annotated[float, typer.Option(help="Segundos entre leituras.")] = 10.0,
+    bucket: Annotated[str | None, typer.Option(help="Bucket do run (padrão: o do job)")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Status de um training job: fase, progresso, métricas, custo e, no fim, o relatório."""
+    from iu_ai_engineer.aws.monitor import report, report_lines, snapshot
+
+    json_mode = bool(ctx.obj and ctx.obj.get("json"))
+    try:
+        reader, session = _run_reader(job_name, bucket, profile, region)
+        if watch and not json_mode:
+            job, snap = _watch(reader, session, interval)
+        else:
+            job = reader.describe()
+            reader.poll_metrics()
+            usd, _ = _price(session, job.get("ResourceConfig", {}).get("InstanceType"))
+            snap = snapshot(job, reader.read_json("status.json"), reader.metrics, usd)
+    except KeyboardInterrupt:
+        typer.echo("\nParou de acompanhar. O job continua rodando na AWS.")
+        raise typer.Exit(code=0) from None
+    except Exception as exc:  # job inexistente, sem permissão, sem rede
+        _emit(ctx, {"ok": False, "error": "status_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+
+    data: dict[str, Any] = {"ok": snap["status"] != "Failed", "job": snap}
+    lines = [] if watch and not json_mode else [_snapshot_text(snap)]
+    if snap["terminal"]:
+        summary = reader.read_json("eval/summary.json") or {}
+        usd, source = _price(session, snap["instance_type"])
+        final = report(job, summary.get("timings"), usd, source)
+        data["report"] = final
+        lines += ["", *report_lines(final)]
+        if summary.get("mean_train_loss") is not None:
+            lines.append(f"\nLoss média do treino: {summary['mean_train_loss']:.4f}")
+    _emit(ctx, data, "\n".join(lines))
+    if snap["status"] == "Failed":
+        raise typer.Exit(code=1)
 
 
 @app.command()
-def metrics(ctx: typer.Context, job_name: str) -> None:
-    """Métricas gravadas no S3 por um training job."""
-    _not_implemented(ctx, "metrics", "F1")
+def metrics(
+    ctx: typer.Context,
+    job_name: str,
+    tail: Annotated[int, typer.Option(help="Quantas linhas mostrar (0 = todas).")] = 20,
+    bucket: Annotated[str | None, typer.Option(help="Bucket do run (padrão: o do job)")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Métricas gravadas no S3 pelo treino."""
+    try:
+        reader, _ = _run_reader(job_name, bucket, profile, region)
+        reader.describe()
+        reader.poll_metrics()
+        status_json = reader.read_json("status.json")
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "metrics_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    lines = reader.metrics[-tail:] if tail else reader.metrics
+    human = [
+        f"{len(reader.metrics)} linhas de métricas (status: {(status_json or {}).get('phase')})"
+    ]
+    for line in lines:
+        values = "  ".join(f"{k}={v:.4g}" for k, v in line["metrics"].items())
+        epoch = f"  época {line['epoch']:.2f}" if line.get("epoch") is not None else ""
+        human.append(f"  passo {line['step']:>5}{epoch}  {values}")
+    _emit(
+        ctx,
+        {"ok": True, "total": len(reader.metrics), "status": status_json, "metrics": lines},
+        "\n".join(human),
+    )
+
+
+@app.command()
+def logs(
+    ctx: typer.Context,
+    job_name: str,
+    tail: Annotated[int, typer.Option(help="Quantas linhas do fim do log.")] = 50,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Fim dos logs do CloudWatch de um training job."""
+    from datetime import UTC, datetime
+
+    try:
+        reader, _ = _run_reader(job_name, None, profile, region)
+        events = reader.logs(tail)
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "logs_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    if not events:
+        msg = "Sem logs ainda (o container ainda não começou ou o nome do job está errado)."
+        _emit(ctx, {"ok": True, "events": []}, msg)
+        return
+    human = [
+        f"{datetime.fromtimestamp(e['timestamp'] / 1000, UTC):%H:%M:%S}  {e['message'].rstrip()}"
+        for e in events
+    ]
+    _emit(ctx, {"ok": True, "events": events}, "\n".join(human))
 
 
 @app.command()
@@ -359,18 +656,245 @@ def images_resolve(ctx: typer.Context, framework: str, instance_type: str) -> No
     _not_implemented(ctx, "images resolve", "F2")
 
 
+def _hub_files(model_id: str, revision: str) -> tuple[str, list[tuple[str, int | None]]]:
+    """Commit atual e arquivos com tamanho; os testes trocam por um falso."""
+    import os
+
+    from iu_ai_engineer.models import cache
+
+    token = os.environ.get("HF_TOKEN")
+    commit = cache.resolve_commit(model_id, revision, token=token)
+    return commit, cache.repo_files_with_sizes(model_id, commit, token=token)
+
+
+def _read_manifest(env: Any, bucket: str, prefix: str) -> dict | None:
+    from iu_ai_engineer.models import cache
+
+    return cache.read_manifest(env.boto_session.client("s3"), bucket, prefix)
+
+
+def _list_cached(env: Any, bucket: str) -> list[dict]:
+    from iu_ai_engineer.models import cache
+
+    return cache.list_cached(env.boto_session.client("s3"), bucket)
+
+
+def _run_cache(**kwargs: Any) -> str:
+    from iu_ai_engineer.aws.submit import run_cache_job_for
+
+    return run_cache_job_for(log=lambda m: typer.echo(m, err=True), **kwargs)
+
+
+def _gib(value: int | None) -> str:
+    return "n/d" if value is None else f"{value / 1024**3:.2f} GiB"
+
+
 @models_app.command("cache")
 def models_cache(
-    ctx: typer.Context, model_id: str, revision: str = "main", yes: Yes = False
+    ctx: typer.Context,
+    model_id: Annotated[str, typer.Argument(help="ID no Hugging Face Hub (org/nome)")],
+    revision: Annotated[str, typer.Option(help="Branch, tag ou commit")] = "main",
+    yes: Yes = False,
+    wait: Annotated[bool, typer.Option(help="Esperar o job de cache terminar.")] = True,
+    instance_type: Annotated[
+        str, typer.Option(help="Instância do job de cache (CPU por padrão)")
+    ] = CACHE_JOB_INSTANCE_TYPE,
+    project: Annotated[str, typer.Option(help="Valor da tag project")] = "model-cache",
+    bucket: Annotated[str | None, typer.Option(help="Bucket do projeto")] = None,
+    role: Annotated[str | None, typer.Option(help="Execution role do SageMaker")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
 ) -> None:
-    """Pré-carrega um modelo do Hub no cache central (roda um job de cache em CPU)."""
-    _not_implemented(ctx, "models cache", "F1")
+    """Pré-carrega um modelo do Hub no cache central (roda um job de cache, CPU por padrão)."""
+    import os
+
+    from iu_ai_engineer.core.config import EXECUTION_ROLE_ENV, TOOL_TAG_KEY, TOOL_TAG_VALUE
+    from iu_ai_engineer.models import cache
+
+    json_mode = bool(ctx.obj and ctx.obj.get("json"))
+
+    def fail(error: str, detail: str, code: int = 1) -> None:
+        _emit(ctx, {"ok": False, "error": error, "detail": detail}, detail)
+        raise typer.Exit(code=code)
+
+    env = _plan_env(profile, region)
+    identity = env.identity()
+    if not identity.ok:
+        fail("aws_credentials", f"Credenciais AWS indisponíveis: {identity.error}")
+    bucket = bucket or os.environ.get("IU_AI_ENGINEER_TRACKING_BUCKET")
+    role = role or os.environ.get(EXECUTION_ROLE_ENV)
+    if not bucket:
+        fail("bucket_required", "Informe --bucket ou IU_AI_ENGINEER_TRACKING_BUCKET.")
+    try:
+        commit, files = _hub_files(model_id, revision)
+        prefix = cache.cache_prefix(model_id, commit)
+        manifest = _read_manifest(env, bucket, prefix)
+    except Exception as exc:
+        fail("cache_lookup_failed", f"Não foi possível consultar o Hub ou o S3: {exc}")
+
+    uri = cache.s3_uri(bucket, prefix)
+    if manifest:
+        _emit(
+            ctx,
+            {"ok": True, "cached": True, "already_cached": True, "s3_uri": uri, "commit": commit},
+            f"{model_id}@{revision} ({commit[:12]}) já está no cache: {uri}",
+        )
+        return
+    if not role:
+        fail("execution_role_required", f"Informe --role ou a variável {EXECUTION_ROLE_ENV}.")
+
+    selected = cache.matched_files(files, cache.select_allow_patterns([n for n, _ in files]))
+    total = sum(size or 0 for _, size in selected) or None
+    price = env.price(instance_type, identity.region)
+    worst = (
+        round(price.usd_per_hour * CACHE_JOB_MAX_RUN_SECONDS / 3600, 2)
+        if price.usd_per_hour
+        else None
+    )
+    tags = {TOOL_TAG_KEY: TOOL_TAG_VALUE, "project": project}
+    plan_data = {
+        "model_id": model_id,
+        "revision": revision,
+        "commit": commit,
+        "files": len(selected),
+        "total_bytes": total,
+        "s3_uri": uri,
+        "instance_type": instance_type,
+        "usd_per_hour": price.usd_per_hour,
+        "worst_case_usd": worst,
+        "role": role,
+        "tags": tags,
+    }
+    worst_txt = "n/d" if worst is None else f"US$ {worst:.2f}"
+    plan_text = "\n".join(
+        [
+            f"Job de cache para {model_id}@{revision} ({commit[:12]})",
+            f"  Arquivos:   {len(selected)} ({_gib(total)})",
+            f"  Destino:    {uri}",
+            f"  Instância:  {instance_type}  (pior caso {worst_txt} em "
+            f"{CACHE_JOB_MAX_RUN_SECONDS // 60} min; costuma levar poucos minutos)",
+            f"  Role:       {role}",
+            f"  Tags:       {', '.join(f'{k}={v}' for k, v in tags.items())}",
+        ]
+    )
+
+    if not yes:
+        if json_mode or not sys.stdin.isatty():
+            _emit(
+                ctx,
+                {"ok": True, "cached": False, "submitted": False, "plan": plan_data},
+                plan_text + "\n\nPara rodar: repita com --yes",
+            )
+            return
+        typer.echo(plan_text)
+        if not typer.confirm("\nRodar o job de cache?", default=False):
+            typer.echo("Nada foi submetido.")
+            raise typer.Exit(code=1)
+
+    try:
+        job_name = _run_cache(
+            model_id=model_id,
+            commit=commit,
+            bucket=bucket,
+            role=role,
+            region=identity.region,
+            tags=tags,
+            env=env,
+            instance_type=instance_type,
+            total_bytes=total,
+            wait=wait,
+        )
+    except Exception as exc:
+        fail("cache_job_failed", str(exc))
+    done = "Modelo no cache" if wait else "Job de cache submetido"
+    hint = "" if wait else f"\n  Acompanhe com: iu-ai-engineer status {job_name}"
+    _emit(
+        ctx,
+        {"ok": True, "cached": wait, "job_name": job_name, "s3_uri": uri, "plan": plan_data},
+        f"{done}: {uri}\n  Job: {job_name}{hint}",
+    )
 
 
 @models_app.command("list")
-def models_list(ctx: typer.Context) -> None:
+def models_list(
+    ctx: typer.Context,
+    bucket: Annotated[str | None, typer.Option(help="Bucket do projeto")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
     """Lista os modelos completos no cache central."""
-    _not_implemented(ctx, "models list", "F1")
+    import os
+
+    bucket = bucket or os.environ.get("IU_AI_ENGINEER_TRACKING_BUCKET")
+    if not bucket:
+        _emit(ctx, {"ok": False, "error": "bucket_required"}, "Informe --bucket.")
+        raise typer.Exit(code=1)
+    try:
+        entries = _list_cached(_plan_env(profile, region), bucket)
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "list_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    if not entries:
+        _emit(ctx, {"ok": True, "models": []}, f"Nenhum modelo no cache de {bucket}.")
+        return
+    lines = [f"{len(entries)} modelo(s) no cache de {bucket}:"]
+    for e in entries:
+        lines.append(
+            f"  {e['model_id']:<40} {e['commit'][:12]}  {_gib(e['total_bytes']):>10}  "
+            f"{(e['cached_at'] or '')[:10]}"
+        )
+    _emit(ctx, {"ok": True, "models": entries}, "\n".join(lines))
+
+
+@warm_app.command("list")
+def warm_pool_list(
+    ctx: typer.Context,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Warm pools disponíveis (cobrando enquanto esperam o próximo job)."""
+    try:
+        pools = _plan_env(profile, region).available_warm_pools()
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "warm_pool_list_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    if not pools:
+        _emit(ctx, {"ok": True, "pools": []}, "Nenhum warm pool disponível.")
+        return
+    lines = [f"{len(pools)} warm pool(s) disponível(is):"]
+    lines += [
+        f"  {p.job_name}  {p.instance_type} × {p.instance_count}  {p.volume_size_gb} GB"
+        for p in pools
+    ]
+    lines.append("Encerre com: iu-ai-engineer warm-pool stop <job>")
+    _emit(ctx, {"ok": True, "pools": [p.model_dump() for p in pools]}, "\n".join(lines))
+
+
+def _stop_warm_pool(job_name: str, profile: str | None, region: str | None) -> None:
+    import boto3
+
+    sm = boto3.Session(profile_name=profile, region_name=region).client("sagemaker")
+    sm.update_training_job(TrainingJobName=job_name, ResourceConfig={"KeepAlivePeriodInSeconds": 0})
+
+
+@warm_app.command("stop")
+def warm_pool_stop(
+    ctx: typer.Context,
+    job_name: str,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Encerra o warm pool de um job agora (para de cobrar a máquina ociosa)."""
+    try:
+        _stop_warm_pool(job_name, profile, region)
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "warm_pool_stop_failed", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    _emit(
+        ctx,
+        {"ok": True, "job_name": job_name, "stopped": True},
+        f"Warm pool do job {job_name} encerrado. Confira com: iu-ai-engineer status {job_name}",
+    )
 
 
 @docs_app.command("search")

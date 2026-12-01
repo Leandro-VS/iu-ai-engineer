@@ -112,3 +112,11 @@ def test_submit_with_reviewed_hash(job):
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["job_name"] == "qwen-lora-1"
     assert calls == [plan["hash"]]
+
+
+def test_sdk_exposes_every_class_the_submit_uses():
+    from iu_ai_engineer.aws.submit import _sdk
+
+    assert {"Session", "ModelTrainer", "InputData", "Channel", "CheckpointConfig", "Tag"} <= set(
+        _sdk()
+    )

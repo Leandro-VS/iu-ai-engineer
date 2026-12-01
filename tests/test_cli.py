@@ -7,7 +7,7 @@ from iu_ai_engineer import __version__
 from iu_ai_engineer.cli.main import app
 
 runner = CliRunner()
-EXAMPLE = Path(__file__).parents[1] / "examples" / "lora-sft" / "job.yaml"
+EXAMPLE = Path(__file__).parents[1] / "src/iu_ai_engineer/templates/lora-sft/job.yaml"
 
 
 def test_help_lists_commands():
@@ -28,8 +28,8 @@ def test_validate_example_json():
     assert json.loads(result.output)["ok"] is True
 
 
-def test_status_not_implemented_yet():
-    result = runner.invoke(app, ["--json", "status", "qualquer-job"])
+def test_deploy_not_implemented_yet():
+    result = runner.invoke(app, ["--json", "deploy", "qualquer-job"])
     assert result.exit_code == 2
     assert json.loads(result.output)["error"] == "not_implemented"
 

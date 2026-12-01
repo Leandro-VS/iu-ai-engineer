@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -77,10 +78,28 @@ class CostEstimate(BaseModel):
     worst_case_usd: float | None
     max_cost_usd: float
     cache_job_worst_case_usd: float | None = None
+    warm_pool_idle_usd: float | None = None
     note: str = (
         "Pior caso: preço on-demand × max_run_seconds × instâncias. "
         "O custo real é pelo tempo faturado e costuma ser bem menor."
     )
+
+
+class WarmPoolPool(BaseModel):
+    """Um warm pool disponível na conta (de um job anterior)."""
+
+    job_name: str
+    instance_type: str
+    instance_count: int
+    volume_size_gb: int
+    role_arn: str
+
+
+class WarmPoolPlan(BaseModel):
+    keep_alive_minutes: int
+    idle_worst_case_usd: float | None = None
+    reuse_from: str | None = None  # job cujo pool deve ser reaproveitado
+    other_available: list[str] = []  # pools disponíveis que não casam (seguem cobrando)
 
 
 class Change(BaseModel):
@@ -101,10 +120,11 @@ class Plan(BaseModel):
     execution_role: Resolved
     image: Resolved
     model: ModelStatus
+    warm_pool: WarmPoolPlan | None = None
     cost: CostEstimate
     tags: dict[str, str]
     config: dict[str, Any]
-    diff_vs_defaults: list[Change]
+    diff_vs_template: list[Change]
     last_run: str | None = None
     diff_vs_last_run: list[Change] | None = None
     violations: list[dict[str, str]]
@@ -128,6 +148,10 @@ class PlanEnvironment(Protocol):
         """None se o dataset existe e é legível; senão, o motivo."""
         ...
 
+    def available_warm_pools(self) -> list[WarmPoolPool]:
+        """Warm pools com status Available na conta e região."""
+        ...
+
 
 def flatten(data: dict[str, Any], prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
@@ -149,19 +173,25 @@ def diff(before: dict[str, Any], after: dict[str, Any]) -> list[Change]:
     ]
 
 
-def spec_defaults(spec: JobSpec) -> dict[str, Any]:
-    """O job.yaml com todos os campos opcionais nos defaults, para destacar o que mudou."""
-    data = spec.model_dump(mode="json")
-    defaults = {}
-    for name, field in JobSpec.model_fields.items():
-        if field.is_required():
-            defaults[name] = data[name]
-        else:
-            value = field.get_default(call_default_factory=True)
-            defaults[name] = (
-                value.model_dump(mode="json") if isinstance(value, BaseModel) else value
-            )
-    return defaults
+def template_baseline(spec: JobSpec) -> dict[str, Any]:
+    """O template do `init` com os campos de identificação do job, para destacar o que mudou."""
+    from iu_ai_engineer.core.job_file import INIT_FIELDS, template_values
+
+    values = template_values()
+    current = spec.model_dump(mode="json")
+    for field in INIT_FIELDS:
+        values[field] = current[field]
+    return JobSpec.model_validate(values).model_dump(mode="json")
+
+
+BASE_VOLUME_GB = 50
+
+
+def volume_size_gb(total_bytes: int | None) -> int:
+    """Disco do job: folga para o modelo (cópia, cache e saída) além do mínimo de 50 GB."""
+    if not total_bytes:
+        return BASE_VOLUME_GB
+    return max(BASE_VOLUME_GB, math.ceil(total_bytes * 3 / 1024**3) + 20)
 
 
 def plan_hash(config: dict[str, Any]) -> str:
@@ -266,12 +296,68 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
                 "Spot sem checkpoints: se a AWS interromper a máquina, o treino recomeça do zero. "
                 "Considere checkpoints.enabled: true."
             )
+    warm = None
+    if spec.warm_pool.enabled:
+        keep = spec.warm_pool.keep_alive_minutes
+        idle = _worst_case(price, keep * 60, spec.instance_count)
+        cost.warm_pool_idle_usd = idle
+        warm = WarmPoolPlan(keep_alive_minutes=keep, idle_worst_case_usd=idle)
+        if spec.limits.use_spot:
+            violations.append(
+                Violation(
+                    rule="warm-pool-spot",
+                    message="A AWS não suporta warm pool com instâncias spot.",
+                    fix="Use limits.use_spot: false ou warm_pool.keep_alive_minutes: 0.",
+                )
+            )
+        if worst is not None and idle is not None and worst + idle > spec.limits.max_cost_usd:
+            violations.append(
+                Violation(
+                    rule="cost-limit",
+                    message=(
+                        f"Treino (US$ {worst:.2f}) + máquina ociosa no warm pool "
+                        f"(US$ {idle:.2f}) passam do limite de US$ {spec.limits.max_cost_usd:.2f}."
+                    ),
+                    fix="Reduza warm_pool.keep_alive_minutes ou limits.max_run_seconds, "
+                    "ou aumente limits.max_cost_usd.",
+                )
+            )
+        warnings.append(
+            f"Warm pool: a máquina fica ligada por até {keep} min após o job, cobrando instância "
+            "e disco. Encerre antes com `iu-ai-engineer warm-pool stop <job>`."
+        )
+
     if model.cache == "miss":
         cache_price = env.price(CACHE_JOB_INSTANCE_TYPE, identity.region)
         cost.cache_job_worst_case_usd = _worst_case(cache_price, CACHE_JOB_MAX_RUN_SECONDS, 1)
         warnings.append(
             f"Modelo fora do cache: um job de cache em {CACHE_JOB_INSTANCE_TYPE} "
             "roda antes do treino."
+        )
+
+    volume = volume_size_gb(model.total_bytes)
+    try:
+        pools = env.available_warm_pools() if identity.ok else []
+    except Exception:  # sem permissão para listar: o reaproveitamento é só informativo
+        pools = []
+    matching = [
+        p
+        for p in pools
+        if (p.instance_type, p.instance_count, p.volume_size_gb, p.role_arn)
+        == (spec.instance_type, spec.instance_count, volume, role.value)
+    ]
+    others = [p.job_name for p in pools if p not in matching]
+    if matching and not spec.limits.use_spot:
+        if warm is None:
+            warm = WarmPoolPlan(keep_alive_minutes=0)
+        warm.reuse_from = matching[0].job_name
+    if others:
+        if warm is None:
+            warm = WarmPoolPlan(keep_alive_minutes=0)
+        warm.other_available = others
+        warnings.append(
+            f"Há warm pool(s) disponível(is) que este job não vai reaproveitar e que seguem "
+            f"cobrando: {', '.join(others)}. Encerre com `iu-ai-engineer warm-pool stop <job>`."
         )
 
     tags = spec.tags()
@@ -288,6 +374,7 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
             "cache": model.cache,
             "input_mode": model.input_mode,
         },
+        "volume_size_gb": volume,
         "tags": tags,
     }
 
@@ -307,15 +394,11 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         execution_role=role,
         image=image,
         model=model,
+        warm_pool=warm,
         cost=cost,
         tags=tags,
         config=config,
-        diff_vs_defaults=[
-            c
-            for c in diff(spec_defaults(spec), config["spec"])
-            # Hiperparâmetros aparecem inteiros no plano; o default deles virá do template (init).
-            if not c.key.startswith("hyperparameters.")
-        ],
+        diff_vs_template=diff(template_baseline(spec), config["spec"]),
         last_run=last_name,
         diff_vs_last_run=diff_last,
         violations=[v.to_dict() for v in violations],
@@ -349,13 +432,11 @@ def render_plan(plan: Plan) -> str:
         f"{'  (spot)' if limits['use_spot'] else ''}",
     ]
     if model.source == "s3":
-        lines.append(f"  Modelo:        {model.s3_uri} (S3, {model.input_mode})")
+        lines.append(f"  Modelo:        {model.s3_uri}")
     else:
         commit = (model.commit or "?")[:12]
-        lines.append(
-            f"  Modelo:        {model.model_id}@{model.revision} ({commit}), "
-            f"cache: {model.cache}, {model.input_mode}"
-        )
+        lines.append(f"  Modelo:        {model.model_id}@{model.revision} ({commit})")
+    lines.append(f"  Cache/entrada: {model.cache}, {model.input_mode}")
     lines += [
         f"  Limites:       {_duration(limits['max_run_seconds'])}, "
         f"até {_usd(limits['max_cost_usd'])}",
@@ -373,15 +454,25 @@ def render_plan(plan: Plan) -> str:
             else "desligados"
         )
     )
+    wp = plan.warm_pool
+    if wp and wp.keep_alive_minutes:
+        lines.append(
+            f"  Warm pool:     {wp.keep_alive_minutes} min após o job, "
+            f"ociosa até {_usd(wp.idle_worst_case_usd)}"
+        )
+    else:
+        lines.append("  Warm pool:     desligado")
+    if wp and wp.reuse_from:
+        lines.append(f"  Reaproveita:   provavelmente a máquina do job {wp.reuse_from}")
     lines.append(f"  Tags:          {', '.join(f'{k}={v}' for k, v in plan.tags.items())}")
 
     lines += ["", "  Hiperparâmetros:"]
     hps = spec.get("hyperparameters") or {}
     lines += [f"    {k}: {v}" for k, v in hps.items()] or ["    (nenhum)"]
 
-    if plan.diff_vs_defaults:
-        lines += ["", "  Diferente do default:"]
-        lines += [f"    {c.key}: {c.before} → {c.after}" for c in plan.diff_vs_defaults]
+    if plan.diff_vs_template:
+        lines += ["", "  Diferente do template:"]
+        lines += [f"    {c.key}: {c.before} → {c.after}" for c in plan.diff_vs_template]
     if plan.last_run:
         lines += ["", f"  Mudanças desde o último run ({plan.last_run}):"]
         lines += [f"    {c.key}: {c.before} → {c.after}" for c in plan.diff_vs_last_run or []]
