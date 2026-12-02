@@ -32,7 +32,12 @@ def test_init_creates_files_and_fills_values(tmp_path: Path):
     files = init_job(
         tmp_path, {"name": "meu-job", "project": "demo", "train_data": "s3://b/d/train.jsonl"}
     )
-    assert sorted(p.name for p in files) == ["job.yaml", "requirements.txt", "train.py"]
+    assert sorted(p.name for p in files) == [
+        "job.yaml",
+        "requirements-qlora.txt",
+        "requirements.txt",
+        "train.py",
+    ]
     text = (tmp_path / "job.yaml").read_text()
     assert "# ID do Hub ou URI s3://" in text  # comentários preservados
     spec = load_job_spec(tmp_path / "job.yaml")

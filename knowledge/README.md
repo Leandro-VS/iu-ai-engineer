@@ -1,12 +1,13 @@
 # knowledge/
 
 Insumos das skills e dos catálogos. Nada aqui é instalado com o pacote; o que for
-destilado vira skill (em `src/iu_ai_engineer/skills/`) ou catálogo (em `src/iu_ai_engineer/catalogs/`).
+gerado vira skill (`src/iu_ai_engineer/skills/`), catálogo (`src/iu_ai_engineer/catalogs/`) ou corpus
+(`src/iu_ai_engineer/knowledge/`).
 
 | Pasta | Conteúdo |
 | --- | --- |
-| `sources/` | Snapshots da doc AWS e do repo amazon-sagemaker-examples, com data e commit |
-| `scripts/` | `build_catalog.py` (catálogo de imagens) e `ingest_examples.py` (matriz de receitas) |
+| `sources/` | `manifest.yaml`: fontes do corpus do `docs search`, com versão fixada e etiquetas |
+| `scripts/` | `build_catalog.py` (catálogo de imagens), `build_corpus.py` (corpus de docs) e `ingest_examples.py` |
 | `evals/` | Pedidos reais + `job.yaml` esperado, rodados a cada mudança de skill ou catálogo |
 
 ## Fontes públicas

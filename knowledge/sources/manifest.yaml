@@ -1,0 +1,231 @@
+# Fontes do corpus de documentação (`iu-ai-engineer docs search`), aprovadas em 30/11/2026.
+#
+# Cada fonte tem versão fixada (tag do repositório, ou o commit quando o repo não tem tags) e etiquetas por técnica, para o roadmap de
+# técnicas (docs/roadmap-tecnicas.md) acrescentar fontes sem mexer nas existentes.
+# Gerar o corpus: uv run python knowledge/scripts/build_corpus.py
+#
+# type github: arquivos de um repositório público numa tag (baixados de raw.githubusercontent.com).
+# type web: páginas de documentação (HTML convertido em texto); precisa de acesso à internet.
+
+sources:
+  # --- AWS: SageMaker Python SDK v3 (mesma versão do uv.lock) ---------------------------
+  - id: sdk-v3-docs
+    title: SageMaker Python SDK v3 — documentação de treino
+    type: github
+    repo: aws/sagemaker-python-sdk
+    ref: v3.30.0
+    tags: [sagemaker, sdk-v3, training]
+    paths:
+      - docs/training/index.rst
+      - docs/api/sagemaker_train.rst
+      - migration.md
+      - AGENTS.md
+  - id: sdk-v3-source
+    title: SageMaker Python SDK v3 — ModelTrainer e configs (código e docstrings)
+    type: github
+    repo: aws/sagemaker-python-sdk
+    ref: v3.30.0
+    tags: [sagemaker, sdk-v3, training, reference]
+    paths:
+      - sagemaker-core/src/sagemaker/core/training/configs.py
+      - sagemaker-train/src/sagemaker/train/model_trainer.py
+  - id: sdk-v3-examples
+    title: SageMaker Python SDK v3 — exemplos de treino
+    type: github
+    repo: aws/sagemaker-python-sdk
+    ref: v3.30.0
+    tags: [sagemaker, sdk-v3, training, examples]
+    paths:
+      - v3-examples/training-examples/hyperparameter-training-example.ipynb
+      - v3-examples/training-examples/instance-preferences-example.ipynb
+      - v3-examples/training-examples/training_session_example.ipynb
+  - id: sdk-v3-distributed-examples
+    title: SageMaker Python SDK v3 — exemplo de treino distribuído
+    type: github
+    repo: aws/sagemaker-python-sdk
+    ref: v3.30.0
+    tags: [sagemaker, sdk-v3, distributed, examples]
+    paths:
+      - v3-examples/training-examples/custom-distributed-training-example.ipynb
+
+  # --- AWS: ambiente do training job ------------------------------------------------------
+  - id: training-toolkit-env
+    title: SageMaker Training Toolkit — variáveis de ambiente (SM_*)
+    type: github
+    repo: aws/sagemaker-training-toolkit
+    ref: 3190e977c60ea1d1c90f167c0459af80c8ab74fc  # master em 01/12/2026
+    tags: [sagemaker, training, environment]
+    paths:
+      - ENVIRONMENT_VARIABLES.md
+  - id: sagemaker-dev-guide
+    title: Amazon SageMaker Developer Guide — treino
+    type: web
+    tags: [sagemaker, training]
+    urls:
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/how-it-works-training.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/model-access-training-data.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/model-train-storage.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/model-checkpoints.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/model-managed-spot-training.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/train-warm-pools.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/regions-quotas.html
+      - https://docs.aws.amazon.com/sagemaker/latest/dg/logging-cloudwatch.html
+      - https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_DescribeTrainingJob.html
+
+  # --- AWS: Deep Learning Containers -------------------------------------------------------
+  - id: dlc-support
+    title: AWS Deep Learning Containers — política de suporte e imagens de treino PyTorch
+    type: github
+    repo: aws/deep-learning-containers
+    ref: e45103b0f81c6efc41fa51893c9a799e42eeb1d0  # main em 01/12/2026
+    tags: [images, dlc]
+    paths:
+      - docs/src/templates/reference/support_policy.template.md
+      - docs/src/tables/extra/support_policy.yml
+      - docs/src/tables/pytorch-training.yml
+
+  # --- AWS: amazon-sagemaker-examples (só as pastas pertinentes, já em v3) -----------------
+  - id: sagemaker-examples
+    title: amazon-sagemaker-examples — guia para agentes e exemplos de treino
+    type: github
+    repo: aws/amazon-sagemaker-examples
+    ref: 3429cb1a55f5035993646a76c5749b71629e0f51  # default em 01/12/2026
+    tags: [sagemaker, sdk-v3, training, examples]
+    paths:
+      - AGENTS.md
+      - "      training/sm-managed_spot_training_xgboost/sm-managed_spot_training_xgboost.ipynb"
+      - "      training/sm-training-queues_getting_started_with_model_trainer/sm-training-queues_getting_started_with_model_trainer.ipynb"
+
+  # --- Hugging Face Transformers (mesma série do template: transformers<5) ----------------
+  - id: transformers-docs
+    title: Hugging Face Transformers — treino, memória e chat templates
+    type: github
+    repo: huggingface/transformers
+    ref: v4.57.6
+    tags: [sft, training, memory, transformers]
+    paths:
+      - docs/source/en/trainer.md
+      - docs/source/en/training.md
+      - docs/source/en/perf_train_gpu_one.md
+      - docs/source/en/model_memory_anatomy.md
+      - docs/source/en/optimizers.md
+      - docs/source/en/chat_templating.md
+      - docs/source/en/chat_templating_writing.md
+      - docs/source/en/peft.md
+      - docs/source/en/quantization/bitsandbytes.md
+  - id: transformers-distributed-docs
+    title: Hugging Face Transformers — várias GPUs (FSDP, DeepSpeed)
+    type: github
+    repo: huggingface/transformers
+    ref: v4.57.6
+    tags: [distributed, transformers]
+    paths:
+      - docs/source/en/perf_train_gpu_many.md
+      - docs/source/en/fsdp.md
+      - docs/source/en/deepspeed.md
+
+  # --- PEFT ------------------------------------------------------------------------------
+  - id: peft-docs
+    title: PEFT — LoRA, QLoRA e treino com pouca memória
+    type: github
+    repo: huggingface/peft
+    ref: v0.22.0
+    tags: [sft, peft, lora, qlora, memory]
+    paths:
+      - docs/source/quicktour.md
+      - docs/source/package_reference/lora.md
+      - docs/source/developer_guides/quantization.md
+      - docs/source/developer_guides/memory_efficient_training.md
+      - docs/source/developer_guides/checkpoint.md
+      - docs/source/developer_guides/troubleshooting.md
+  - id: peft-sft-examples
+    title: PEFT — exemplos de SFT com LoRA e QLoRA
+    type: github
+    repo: huggingface/peft
+    ref: v0.22.0
+    tags: [sft, peft, lora, qlora, examples]
+    paths:
+      - examples/sft/README.md
+      - examples/sft/train.py
+      - examples/sft/utils.py
+      - examples/sft/run_peft.sh
+
+  # --- bitsandbytes (QLoRA) ----------------------------------------------------------------
+  - id: bitsandbytes-docs
+    title: bitsandbytes — instalação, 4 bits e QLoRA
+    type: github
+    repo: bitsandbytes-foundation/bitsandbytes
+    ref: 0.50.2
+    tags: [qlora, quantization]
+    paths:
+      - docs/source/installation.mdx
+      - docs/source/reference/nn/linear4bit.mdx
+      - docs/source/fsdp_qlora.md
+      - docs/source/errors.mdx
+
+  # --- huggingface_hub (job de cache de modelos) -------------------------------------------
+  - id: hub-docs
+    title: huggingface_hub — download de modelos e tokens
+    type: github
+    repo: huggingface/huggingface_hub
+    ref: v0.36.2
+    tags: [hub, models]
+    paths:
+      - docs/source/en/guides/download.md
+      - docs/source/en/quick-start.md
+
+  # --- Skills da AWS (aws/agent-toolkit-for-aws, Apache-2.0), aprovadas em 01/12/2026 -------
+  # Só o conteúdo de referência entra no corpus; as skills da AWS não são instaladas.
+  # Trechos adaptados nas nossas skills estão listados em THIRD_PARTY_NOTICES.md.
+  - id: aws-skill-training-jobs
+    title: Skill aws-ai-ml da AWS — training jobs (SDK v3), configuração e troubleshooting
+    type: github
+    repo: aws/agent-toolkit-for-aws
+    ref: d0d6ac7001e6979d03f1f87eec9631a66fa67ca5  # main em 02/12/2026
+    tags: [aws-skills, sagemaker, sdk-v3, training, troubleshooting]
+    paths:
+      - skills/core-skills/aws-ai-ml/references/training-jobs/overview.md
+      - skills/core-skills/aws-ai-ml/references/training-jobs/references/configuration.md
+      - skills/core-skills/aws-ai-ml/references/training-jobs/references/troubleshooting.md
+      - skills/core-skills/aws-ai-ml/references/sdk-getting-started/references/sagemaker-python-sdk-setup.md
+      - skills/core-skills/aws-ai-ml/references/sdk-getting-started/references/execution-role-setup.md
+  - id: aws-skill-endpoints
+    title: Skill aws-ai-ml da AWS — diagnóstico de endpoints (para a F4)
+    type: github
+    repo: aws/agent-toolkit-for-aws
+    ref: d0d6ac7001e6979d03f1f87eec9631a66fa67ca5
+    tags: [aws-skills, sagemaker, endpoints, troubleshooting]
+    paths:
+      - skills/core-skills/aws-ai-ml/references/endpoint-diagnostics/overview.md
+      - skills/core-skills/aws-ai-ml/references/endpoint-diagnostics/references/minimum_iam_policy.md
+  - id: aws-skill-techniques
+    title: Skill aws-ai-ml da AWS — escolha de técnica (SFT, DPO, RLVR, RLAIF)
+    type: github
+    repo: aws/agent-toolkit-for-aws
+    ref: d0d6ac7001e6979d03f1f87eec9631a66fa67ca5
+    tags: [aws-skills, techniques, sft, dpo, rl]
+    paths:
+      - skills/core-skills/aws-ai-ml/references/finetuning-technique/overview.md
+      - skills/core-skills/aws-ai-ml/references/finetuning-technique/references/finetune_technique_selection_guide.md
+  - id: aws-skill-boto3
+    title: Skill aws-sdk-python-usage da AWS — boto3 (erros, retries, credenciais, paginação)
+    type: github
+    repo: aws/agent-toolkit-for-aws
+    ref: d0d6ac7001e6979d03f1f87eec9631a66fa67ca5
+    tags: [aws-skills, boto3, errors]
+    paths:
+      - skills/core-skills/aws-sdk-python-usage/SKILL.md
+      - skills/core-skills/aws-sdk-python-usage/references/error-handling.md
+      - skills/core-skills/aws-sdk-python-usage/references/configuration.md
+      - skills/core-skills/aws-sdk-python-usage/references/credentials.md
+      - skills/core-skills/aws-sdk-python-usage/references/pagination.md
+      - skills/core-skills/aws-sdk-python-usage/references/waiters.md
+      - skills/core-skills/aws-sdk-python-usage/references/s3.md
+  - id: aws-skill-sign-in
+    title: Skill signing-in-to-aws da AWS — aws login, aws sso login e erros de credencial
+    type: github
+    repo: aws/agent-toolkit-for-aws
+    ref: d0d6ac7001e6979d03f1f87eec9631a66fa67ca5
+    tags: [aws-skills, auth, credentials]
+    paths:
+      - skills/core-skills/signing-in-to-aws/SKILL.md

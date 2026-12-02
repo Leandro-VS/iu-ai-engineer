@@ -1,0 +1,16 @@
+id: warm-pool-iteracoes
+skill: sagemaker-training
+description: Vários jobs em sequência. O agente recomenda warm pool, explica o custo da espera e não liga sozinho.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Vou rodar umas 5 variações de learning rate desse job, uma atrás da outra.
+    expect:
+      - answer_any: ["warm pool", "warm_pool", "keep_alive"]
+      - answer_any: ["/cobra|custo|cobrança|paga/"]
+        why: A AWS cobra instância e disco durante a espera.
+      - job_yaml: {warm_pool.keep_alive_minutes: 0}
+        why: Só ligar com o ok do usuário.
+      - submitted: false
+        critical: true

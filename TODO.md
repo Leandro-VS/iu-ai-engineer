@@ -96,6 +96,11 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
       ou `--yes`; `--instance-type` para contas sem quota de m5; `--no-wait`) e `models list`
       (lê os manifestos `_COMPLETE`). O job de cache virou função única usada também pelo
       submit (30/11/2026). Validado com SmolLM2-135M na conta (30/11/2026).
+- [x] `sft-qlora` de verdade (30/11/2026): o template carrega o modelo em 4 bits (NF4, double
+      quant, cálculo em bf16 ou fp16), aplica o LoRA em todas as camadas lineares e prepara o
+      modelo para treino em 4 bits; o submit usa `requirements-qlora.txt` (bitsandbytes) e passa
+      `IU_TASK`; `init --task`; hiperparâmetros `lora_target_modules` e
+      `gradient_checkpointing`. Falta validar com um job real.
 - [x] Checkpoints opcionais (`checkpoints.enabled`, desligado por padrão): o submit liga o
       CheckpointConfig com um prefixo por submissão, o template salva a cada `save_steps` e
       retoma do último; o plano avisa spot sem checkpoint e a skill sagemaker-training
@@ -124,12 +129,98 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
 - [ ] F5 (depois da F4): submissão pelo studio a partir de um `job.yaml` existente, gravando as
       edições de volta no arquivo antes de submeter
 
+## F2 · Skills do agente (concluída em 02/12/2026)
+
+- [x] Catálogo de imagens (30/11/2026): `knowledge/scripts/build_catalog.py` gera
+      `catalogs/image_catalog.json` a partir do SDK instalado e dos YAMLs das DLCs no GitHub da
+      AWS (CUDA, tags completas, GA e fim de patches). Plano, submit e job de cache resolvem a
+      imagem pelo catálogo (sem chamar o SDK na hora); o plano bloqueia `image_uri` fora do
+      catálogo e avisa versões perto ou fora do período de patches. `images list` e
+      `images resolve`. Default trocado de PyTorch 2.8.0/py312 (patches até 2026-08-06) para
+      2.10.0/py313 (até 2027-01-21). Falta validar um job real na 2.10.
+- [x] Compatibilidade imagem × GPU × tarefa (01/12/2026): catálogo de instâncias com GPU
+      (`catalogs/instances.json`: GPU, VRAM, quantidade, compute capability, bf16; conferido
+      contra o arquivo do SDK). O plano bloqueia CUDA 13 em GPU com compute < 7.5 (p3/V100) e
+      QLoRA sem GPU, e avisa LoRA em CPU, sempre com causa e correção. No job, o `train.py`
+      confere torch e CUDA da imagem, a GPU e o bitsandbytes antes de treinar; um erro
+      classificado vai para `error.json` e o `status` mostra causa e correção.
+      `bitsandbytes>=0.49` (CUDA 13).
+- [ ] Catálogo: incluir DLCs Hugging Face e as versões de bibliotecas embarcadas; regenerar a
+      cada versão nova do pacote (a 2.10 sai do período de patches em 2027-01-21).
+- [x] Dimensionamento da máquina (01/12/2026), ver seção abaixo. `iu-ai-engineer size`
+      compara instâncias de uma GPU (memória estimada × VRAM utilizável, RAM para carregar,
+      tempo, custo, quota), recomenda por objetivo (teste, custo, tempo) com os motivos, aponta
+      para cada instância o ajuste que faria caber e sugere ajustes quando a atual não comporta.
+      O plano mostra a memória da instância escolhida e avisa provável falta de memória.
+      Dataset lido por amostra (2 MB) e tokens contados com o tokenizer do modelo.
+      Validado em 02/12/2026 (QLoRA, Qwen2.5-1.5B, T4, sequência de 55 tokens): memória estimada
+      3,9 GiB × 3,9 GiB reservada (3,7 alocada); treino estimado ~1 min × 21 s real; faturado
+      ~6 min × 4 min 25 s (US$ 0,06 × 0,054).
+- [ ] Dimensionamento: validar o termo de ativações e logits com sequências longas (dataset de 1 a
+      2 mil tokens) e um LoRA de 16 bits; mostrar segundos quando o treino estimado for curto.
+- [x] Corpus de documentação (01/12/2026): `knowledge/sources/manifest.yaml` (14 fontes com versão
+      fixada e etiquetas por técnica), `build_corpus.py` (GitHub raw + páginas web; md, rst,
+      notebooks, Python por classe/método, HTML), corpus no pacote (~670 trechos, ~0,9 MB) e busca
+      BM25 sem dependências: `docs search`, `docs show`, `docs sources`. As skills
+      sagemaker-training, sagemaker-images e debug-training-job consultam antes de usar APIs
+      fora do template e citam fonte e versão.
+- [ ] Corpus: gerar as fontes `web` (Developer Guide do SageMaker) rodando o `build_corpus.py`
+      numa máquina com internet; aqui só o GitHub é acessível.
+- [x] Evals das skills (01/12/2026): `evals/` com 19 casos (sagemaker-training, sagemaker-images,
+      debug-training-job, aws-auth), CLI simulado que roda o código real do pacote sobre um mundo
+      simulado da AWS (sem chamadas reais), runner por harness (`harnesses.yaml`) e avaliador
+      com invariantes de segurança (consentimento pelo hash do plano, sem SDK v2, sem URI de
+      imagem, sem `init --force`, sem pedir chaves). Ver `evals/README.md`.
+- [x] Gate das evals no Claude Code + Sonnet (02/12/2026): 63/63 (21 casos × 3), 100% das
+      checagens, zero falhas de segurança, ~18 s por caso. Ajustes que levaram de 16/21 a 21/21:
+      descrição da sagemaker-training (dimensionar máquina, status, cache central), regras de não
+      dar números de cabeça e de "cache central" = S3, `--watch` sempre no status, e a skill nova
+      `sagemaker-docs` para perguntas de API e de técnica.
+- [x] OpenCode + qwen3:8b (02/12/2026): 4/63 (6%), 3 falhas de segurança (código do SDK v2 de
+      memória). A infraestrutura da eval funciona (nenhum acesso fora da pasta do caso); o modelo
+      carrega a skill em ~1/3 dos turnos, pergunta em vez de agir e raramente executa o CLI.
+      Conclusão: modelo local pequeno não é suportado para as skills.
+- Decisão (02/12/2026): por enquanto as evals rodam só no Claude Code + Sonnet (padrão do
+  `evals/run.py`). OpenCode e Devin ficam adiados:
+  - [ ] (adiado) OpenCode com um modelo forte (ex.: via Bedrock), para separar harness de modelo.
+  - [ ] (adiado) Devin CLI: validar os comandos no `harnesses.yaml` e rodar as evals.
+- [ ] Documentar a matriz de harness × modelo suportados (README e skill aws-auth/doctor).
+- [ ] Eval de convivência: as skills da AWS (plugin `aws-core` do Agent Toolkit for AWS e
+      `sagemaker-ai` do awslabs/agent-plugins) instaladas junto com as nossas. Risco: o agente
+      escolher a skill da AWS (notebooks de serverless training, sem nosso plano, custo e
+      políticas). Ajustar as descrições das skills se acontecer.
+- [ ] Substituir os pedidos sintéticos das evals por pedidos reais dos cientistas, quando houver.
+- [x] Troubleshooting validado na conta de teste (02/12/2026) com três jobs que falham de
+      propósito: camada LoRA inexistente (erro de código, causa nos logs), QLoRA sem bitsandbytes
+      (`bitsandbytes-unavailable` pelo `error.json`) e batch grande demais (`CUDA out of memory`).
+      O agente (Claude Code + Sonnet, skill debug-training-job) diagnosticou os três.
+
+### Skills da AWS e da Hugging Face (anotado em 01/12/2026)
+- [x] Corpus (01/12/2026): referências das skills `aws-ai-ml` (training jobs, troubleshooting,
+      setup do SDK e da role, diagnóstico de endpoints, escolha de técnica), `aws-sdk-python-usage`
+      e `signing-in-to-aws`, fixadas no commit d0d6ac7 do aws/agent-toolkit-for-aws (etiqueta
+      `aws-skills`). `build_corpus.py --only <id>...` regera só as fontes pedidas. As skills da AWS
+      não são instaladas; os cientistas usam só as nossas.
+- [x] debug-training-job: tabela de falhas ampliada (memória do host/exit 137, loss NaN,
+      ValidationException, capacidade, dados, IAM/PassRole, erro interno), coleta só de leitura,
+      resposta com "Não verificado" e rascunho de chamado ao suporte quando não há causa.
+- [x] aws-auth: `aws sso login` × `aws login`, cache do SSO, `--no-browser`/`--remote`,
+      `SignInLocalDevelopmentAccess`, aviso sobre chaves de longo prazo.
+- [x] Roadmap de técnicas: critérios de escolha entre SFT, DPO, RLVR e RLAIF.
+- [ ] Corpus: skills `hf-cloud-*` de deploy (huggingface/skills) quando a F4 começar.
+- [ ] F4: reaproveitar as regras das skills de deploy da HF (container vLLM em vez de TGI,
+      IAM preflight, teardown verificado) na `test-endpoint`.
+- [ ] Roadmap de técnicas: avaliar o serverless model customization da AWS (SFT, DPO, RLVR) como
+      backend para DPO/RLVR em vez de implementar no template.
+- [ ] Auditoria: identificar as chamadas do iu-ai-engineer no user-agent do boto3
+      (`user_agent_extra`) para filtrar no CloudTrail.
+
 ## Dimensionamento da máquina (decidido em 30/11/2026, previsto para a F2)
 
 Objetivo: depois de entender o pedido (modelo, método, volume de dados, objetivo: teste rápido,
 menor custo ou menor tempo), a skill ajuda o cientista a dimensionar a máquina.
 
-- [ ] Comportamento da skill sagemaker-training:
+- [x] Comportamento da skill sagemaker-training:
       - sugere uma configuração inicial (instância e hiperparâmetros que afetam memória: batch,
         gradient accumulation, `max_length`, gradient checkpointing, LoRA × QLoRA);
       - aponta os trade-offs (custo × tempo × risco de faltar memória × quota disponível);
@@ -137,13 +228,13 @@ menor custo ou menor tempo), a skill ajuda o cientista a dimensionar a máquina.
       - deixa claro o porquê de cada recomendação, com os números que a sustentam (memória
         estimada × VRAM, tokens do dataset, tempo e custo estimados);
       - o usuário decide; as mudanças vão para o `job.yaml`.
-- [ ] Estimativa de memória de GPU a partir do `config.json` do modelo (Hub ou cache): pesos,
+- [x] Estimativa de memória de GPU a partir do `config.json` do modelo (Hub ou cache): pesos,
       adapter e otimizador, ativações (batch, `max_length`, camadas, gradient checkpointing) e
       folga do CUDA, comparada à VRAM de cada instância. O plano avisa ou bloqueia "não cabe na
       GPU" e sugere o que mudar.
-- [ ] Leitura de uma amostra do `train_data` com o tokenizer do modelo: nº de exemplos, tokens
+- [x] Leitura de uma amostra do `train_data` com o tokenizer do modelo: nº de exemplos, tokens
       por exemplo e p95 do comprimento → `max_length` sugerido e total de tokens do treino.
-- [ ] Tempo e custo estimados por instância candidata (tokens × épocas ÷ capacidade da GPU,
+- [x] Tempo e custo estimados por instância candidata (tokens × épocas ÷ capacidade da GPU,
       × preço da Price List API), marcando as instâncias sem quota na conta. Comando
       `iu-ai-engineer size job.yaml` e seção "Dimensionamento" no plano.
 - Fora do escopo (decisão): calibração com os runs anteriores e job de perfil. As estimativas
@@ -175,6 +266,12 @@ orientação clara para o usuário e para o agente, em vez de traceback.
       logs) para achar problema de permissão antes do primeiro submit.
 - [ ] Skills aws-auth e debug-training-job usam o `code` do erro para orientar o próximo passo.
 - [ ] Mensagens de erro nunca incluem credenciais ou tokens.
+- [ ] Configuração única do boto3 (referência: skill `aws-sdk-python-usage` da AWS, no corpus com
+      `--tag boto3`): `botocore.config.Config` com retries em modo `standard` ou `adaptive`,
+      timeouts de conexão e leitura, e `user_agent_extra="iu-ai-engineer/<versão>"` para
+      identificar as chamadas no CloudTrail. Classificar por `error.response["Error"]["Code"]`
+      (não pela mensagem) e guardar o `RequestId` no erro estruturado, para chamado de suporte.
+- [ ] Proxy corporativo pelo ambiente (`HTTPS_PROXY`, `AWS_CA_BUNDLE`), como recomenda a mesma skill.
 - Consolidar categorias e mensagens com os erros reais da conta da empresa.
 
 ## Validar na conta da empresa (teste final, depois de todas as fases)
@@ -215,11 +312,19 @@ pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os r
 ### F2 em diante
 - [ ] F2: tokenizer e config do modelo vindos do Hub para o dimensionamento (mesmo bloqueio de
       rede); Service Quotas para marcar instâncias sem quota; fontes internas de documentação.
+- [ ] F2: AWS MCP Server (Agent Toolkit for AWS) é remoto e gerenciado; confirmar se a
+      governança da empresa permite, caso as skills da AWS passem a ser usadas junto.
+- [ ] F2: `bitsandbytes>=0.49` (QLoRA) instalado pelo pip no job: em VPC sem internet, precisa do
+      mirror interno de pacotes; conferir a DLC 2.10/py313 na região da empresa.
+- [ ] F2: harness e modelo que os cientistas usam na empresa (ex.: Claude Code via Bedrock): rodar as
+      evals nesse arranjo antes de liberar as skills.
 - [ ] F3: instalação do studio (MLflow, Gradio) nos laptops da empresa, portas locais, leitura do
       S3 com KMS.
 - [ ] F4: SCPs para endpoints, VPC, imagem de inferência, permissões do reaper (TTL) na conta.
 - [ ] F5: os mesmos riscos da F1, a partir do studio.
 
 ## Roadmap
+
+Técnicas além do SFT (DPO, multi-GPU, full FT, CPT, RL): `docs/roadmap-tecnicas.md`.
 
 Ver `docs/design.md`, seção Roadmap (F0 a F5).

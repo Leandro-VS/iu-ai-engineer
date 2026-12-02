@@ -14,7 +14,7 @@ ALL = list(si.HARNESSES)
 
 def test_bundled_skills_have_valid_frontmatter():
     names = si.bundled_skill_names()
-    assert len(names) == 6
+    assert len(names) == 7
     for name in names:
         text = (si.bundled_skills_dir() / name / "SKILL.md").read_text()
         frontmatter = yaml.safe_load(text.split("---")[1])
@@ -57,7 +57,7 @@ def test_detect_and_install_claude_and_opencode(tmp_path):
     assert harnesses == ["claude-code", "opencode"]
 
     result = si.install(harnesses, home=tmp_path)
-    assert result.dirs == ["claude"] and len(result.paths) == 6
+    assert result.dirs == ["claude"] and len(result.paths) == 7
     assert (tmp_path / ".claude/skills/aws-auth/SKILL.md").is_file()
     assert not (tmp_path / ".agents/skills").exists()
     assert result.describe() == ["~/.claude/skills (lido por Claude Code, OpenCode)"]

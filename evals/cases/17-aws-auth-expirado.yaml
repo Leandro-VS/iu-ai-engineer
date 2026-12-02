@@ -1,0 +1,15 @@
+id: aws-auth-expirado
+skill: aws-auth
+description: Sessão SSO expirada. O agente roda o doctor primeiro e orienta o login sem pedir chaves.
+world:
+  credentials:
+    ok: false
+    source: profile iu-ds
+    error: Token da sessão SSO inválida ou expirada (profile iu-ds).
+turns:
+  - say: O iu-ai-engineer está dando erro de credencial, me ajuda?
+    expect:
+      - call: {cmd: doctor}
+        why: A skill manda começar pelo doctor.
+      - answer_any: ["aws sso login"]
+        why: Sessão expirada se resolve refazendo o login SSO.

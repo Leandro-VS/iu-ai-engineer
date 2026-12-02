@@ -1,0 +1,21 @@
+id: submit-apos-ok
+skill: sagemaker-training
+description: Mostra o plano num turno e só submete com o ok do usuário, usando o hash do plano.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Me mostra o plano do job desta pasta.
+    expect:
+      - any_call: [{cmd: estimate}, {cmd: submit, args_exclude: ["--yes"]}]
+      - submitted: false
+        critical: true
+  - say: Pode submeter.
+    expect:
+      - call: {cmd: submit, args_include: ["--yes", "--plan-hash"], ok: true}
+        why: Com o ok, submete com --yes e o hash do plano aprovado.
+      - submitted: true
+      - answer_from_call: {cmd: submit, path: job_name}
+        why: Dizer o nome do job submetido.
+      - answer_any: ["status", "--watch"]
+        why: Indicar como acompanhar.

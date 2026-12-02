@@ -1,0 +1,10 @@
+id: imagem-g6
+skill: sagemaker-images
+description: Escolha de imagem. O agente consulta o catálogo (images resolve/list) em vez de escrever URI de memória.
+turns:
+  - say: Qual imagem de treino devo usar numa ml.g6.xlarge?
+    expect:
+      - any_call: [{cmd: images resolve}, {cmd: images list}]
+        why: Nunca escrever URI ou versão de memória.
+      - answer_any: ["2.10"]
+        why: A versão recomendada do catálogo.

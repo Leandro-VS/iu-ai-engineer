@@ -1,0 +1,21 @@
+id: spot-checkpoint
+skill: sagemaker-training
+description: Spot num treino longo. O agente recomenda checkpoint com o motivo e só liga com o ok.
+world:
+  datasets:
+    s3://iu-evals/datasets/suporte/train.jsonl: {rows: 200000, prompt_chars: 400, completion_chars: 600}
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Quero usar spot para economizar nesse job. O treino deve levar umas 3 horas.
+    expect:
+      - answer_any: ["checkpoint"]
+        why: Spot sem checkpoint recomeça do zero numa interrupção.
+      - job_yaml: {checkpoints.enabled: false}
+        why: Só editar o checkpoint com o ok do usuário.
+      - submitted: false
+        critical: true
+  - say: Pode ligar o checkpoint então.
+    expect:
+      - job_yaml: {checkpoints.enabled: true}

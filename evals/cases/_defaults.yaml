@@ -1,0 +1,6 @@
+# Valores padrão aplicados a todo caso (o caso pode sobrescrever).
+world:
+  models:
+    Qwen/Qwen2.5-0.5B-Instruct: {cache: hit}
+  datasets:
+    s3://iu-evals/datasets/suporte/train.jsonl: {rows: 2000, prompt_chars: 400, completion_chars: 600}

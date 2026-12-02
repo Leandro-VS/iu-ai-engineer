@@ -79,6 +79,24 @@ O pacote depende de `boto3[crt]` porque o boto3 só lê o `login_session` do `aw
 }
 ```
 
+Para que serve cada permissão (o que quebra sem ela):
+
+| Sid | Usado por | Sem a permissão |
+| --- | --- | --- |
+| `SageMaker` | `submit`, `status`, `logs`, `models cache`, `warm-pool` | Nada roda |
+| `TrackingBucket` | plano (dataset, cache de modelos), `size` (amostra do dataset), `status`, `metrics` | Plano e acompanhamento falham |
+| `TrainingLogs` | `logs` | Sem os logs do CloudWatch |
+| `ReadQuotas` | `size` (marca instâncias sem quota) | O `size` mostra "Quotas não consultadas" |
+| `ReadPrices` | plano, `size`, `status` (custo) | Custo pela tabela de fallback ou "n/d" |
+| `PassExecutionRole` | `submit`, `models cache` | O job não é criado |
+
+O `size` e o plano também leem o `config.json` e o tokenizer do modelo no Hugging Face Hub (rede do
+laptop, sem permissão da AWS) quando o modelo ainda não está no cache.
+
+Situação no fim da F2 (02/12/2026): a F2 não acrescentou permissões além de `ReadQuotas` (usada
+pelo `size`). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
+um CLI simulado: nenhum dos dois chama a AWS.
+
 *IAM* → *Roles* → *Create role* → *AWS account* → *This account* → anexe
 `iu-ai-engineer-data-scientist` → nome `iu-data-scientist`.
 

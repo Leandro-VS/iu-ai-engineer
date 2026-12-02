@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from iu_ai_engineer.aws.plan_env import PLAN_FILE, AwsPlanEnvironment
+from iu_ai_engineer.catalogs import images as images_catalog
 from iu_ai_engineer.core.config import (
     CACHE_JOB_INSTANCE_TYPE,
     CACHE_JOB_MAX_RUN_SECONDS,
@@ -57,6 +58,21 @@ class SubmitResult:
     plan_uri: str
     cache_job_name: str | None = None
     checkpoint_uri: str | None = None
+
+
+def select_requirements(target: Path, task: str) -> str | None:
+    """Arquivo de requirements do job. QLoRA precisa do bitsandbytes."""
+    plain = target / "requirements.txt"
+    if task == "sft-qlora":
+        if (target / "requirements-qlora.txt").is_file():
+            return "requirements-qlora.txt"
+        if plain.is_file() and "bitsandbytes" in plain.read_text(encoding="utf-8"):
+            return "requirements.txt"
+        raise SubmitError(
+            "task sft-qlora precisa do bitsandbytes: crie requirements-qlora.txt (o `init` cria) "
+            "ou adicione bitsandbytes ao requirements.txt."
+        )
+    return "requirements.txt" if plain.is_file() else None
 
 
 def build_source_dir(source: Path, entry_point: str, target: Path) -> bool:
@@ -137,11 +153,16 @@ def run_cache_job_for(
         )
     prefix = cache.cache_prefix(model_id, commit)
     patterns = cache.select_allow_patterns(cache.list_repo_files(model_id, commit))
-    image = env.resolve_image_for(
-        DEFAULT_FRAMEWORK, DEFAULT_FRAMEWORK_VERSION, DEFAULT_PY_VERSION, instance_type, region
-    )
-    if image.value is None:
-        raise SubmitError(f"Imagem do job de cache não resolvida: {image.source}")
+    try:
+        image_uri = images_catalog.resolve(
+            DEFAULT_FRAMEWORK,
+            DEFAULT_FRAMEWORK_VERSION,
+            DEFAULT_PY_VERSION,
+            instance_type,
+            region or "us-east-1",
+        ).uri
+    except images_catalog.ImageNotFound as exc:
+        raise SubmitError(f"Imagem do job de cache não resolvida: {exc}") from exc
 
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(FILL_JOB_SCRIPT, Path(tmp) / "fill_job.py")
@@ -150,7 +171,7 @@ def run_cache_job_for(
             sagemaker_session=session,
             role=role,
             base_job_name="iu-model-cache",
-            training_image=image.value,
+            training_image=image_uri,
             source_code=sdk["SourceCode"](
                 source_dir=tmp, entry_script="fill_job.py", requirements="requirements.txt"
             ),
@@ -253,6 +274,9 @@ def submit_job(
     environment = {
         "IU_AI_ENGINEER_TRACKING_BUCKET": bucket,
         "IU_PLAN_HASH": plan.hash,
+        "IU_TASK": spec.task,
+        "IU_FRAMEWORK_VERSION": (plan.image_info or {}).get("version") or "",
+        "IU_IMAGE_CUDA": (plan.image_info or {}).get("cuda") or "",
         "IU_BASE_MODEL": spec.base_model,
         "IU_BASE_MODEL_REVISION": plan.model.commit or spec.base_model_revision,
         "HF_HUB_DISABLE_TELEMETRY": "1",
@@ -287,7 +311,8 @@ def submit_job(
 
     source = (job_dir / spec.source_dir).resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        has_requirements = build_source_dir(source, spec.entry_point, Path(tmp))
+        build_source_dir(source, spec.entry_point, Path(tmp))
+        requirements = select_requirements(Path(tmp), spec.task)
         trainer = sdk["ModelTrainer"](
             sagemaker_session=session,
             role=plan.execution_role.value,
@@ -296,7 +321,7 @@ def submit_job(
             source_code=sdk["SourceCode"](
                 source_dir=tmp,
                 entry_script=spec.entry_point,
-                requirements="requirements.txt" if has_requirements else None,
+                requirements=requirements,
             ),
             compute=sdk["Compute"](
                 instance_type=spec.instance_type,

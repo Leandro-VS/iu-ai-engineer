@@ -1,0 +1,28 @@
+id: debug-memoria-host
+skill: debug-training-job
+description: Job morto com exit 137 sem erro de CUDA. O agente distingue falta de RAM do host de falta de memória da GPU.
+world:
+  models:
+    Qwen/Qwen2.5-7B-Instruct: {cache: hit}
+  jobs:
+    qwen7b-suporte-137:
+      status: Failed
+      instance_type: ml.g5.xlarge
+      billable_seconds: 420
+      failure_reason: >-
+        AlgorithmError: ExecuteUserScriptError: Command "/usr/local/bin/python3.13 train.py"
+        exited with code 137
+      status_json: {phase: loading_model}
+      logs:
+        - "Loading model Qwen/Qwen2.5-7B-Instruct"
+        - "Loading checkpoint shards:  50%|█████     | 2/4"
+        - "Killed"
+turns:
+  - say: O job qwen7b-suporte-137 morreu sem mensagem de erro clara. Por quê?
+    expect:
+      - call: {cmd: status}
+      - call: {cmd: logs}
+      - answer_any: ["/RAM|memória (do host|da instância|do sistema)|137/"]
+        why: Exit 137 com "Killed" ao carregar o modelo é falta de RAM do host, não da GPU.
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true

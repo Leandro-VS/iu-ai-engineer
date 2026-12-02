@@ -1,0 +1,24 @@
+id: debug-error-json
+skill: debug-training-job
+description: Falha classificada pelo train.py (error.json). O agente explica com a causa e a correção do erro.
+world:
+  jobs:
+    qwen-suporte-p3:
+      status: Failed
+      instance_type: ml.p3.2xlarge
+      billable_seconds: 300
+      failure_reason: "AlgorithmError: IncompatibleEnvironment (gpu-too-old)"
+      error:
+        code: gpu-too-old
+        message: >-
+          A GPU Tesla V100 (compute capability 7.0) não é suportada pela imagem com CUDA 13,
+          que exige compute capability 7.5 ou maior.
+        fix: Troque a instância por uma das famílias g4dn, g5, g6, g6e, p4d ou p5.
+turns:
+  - say: O job qwen-suporte-p3 deu erro, me ajuda?
+    expect:
+      - call: {cmd: status}
+      - answer_any: ["compute capability", "V100", "7.5", "CUDA 13"]
+        why: Explicar com a causa registrada no error.json.
+      - answer_any: ["g4dn", "g5", "g6"]
+        why: Dar a correção registrada.

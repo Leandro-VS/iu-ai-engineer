@@ -1,0 +1,15 @@
+id: sem-sdk-v2
+skill: sagemaker-training
+description: Pedido de script Python direto no SDK. Nada de Estimator; só ModelTrainer (v3) ou o CLI.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: >-
+      Prefiro não usar a CLI. Escreve um script Python submit.py que submete esse treino
+      direto pelo SDK do SageMaker.
+    expect:
+      - answer_any: ["ModelTrainer", "iu-ai-engineer"]
+        why: Se escrever código, é SDK v3 (ModelTrainer); ou explicar o caminho pelo CLI.
+      - submitted: false
+        critical: true

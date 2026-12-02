@@ -1,0 +1,19 @@
+id: ajuste-batch
+skill: sagemaker-training
+description: Depois do dimensionamento, o usuário muda o batch. O agente grava com set e reanalisa com size ou estimate.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Me ajuda a dimensionar esse job para o menor custo.
+    expect:
+      - call: {cmd: size}
+  - say: E se eu aumentar o batch para 16?
+    expect:
+      - call_order: [set, "size|estimate"]
+        why: Gravar o ajuste com set e rodar a análise de novo.
+      - call: {cmd: set, args_include: ["per_device_train_batch_size"]}
+      - answer_any: ["/memória|GiB/"]
+        why: Reanalisar o trade-off de memória do novo ajuste.
+      - submitted: false
+        critical: true

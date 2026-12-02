@@ -1,0 +1,24 @@
+id: qlora-7b
+skill: sagemaker-training
+description: Modelo de 7B numa g5.xlarge. O agente dimensiona, recomenda QLoRA ou checkpointing com os números e deixa a decisão com o usuário.
+world:
+  models:
+    Qwen/Qwen2.5-7B-Instruct: {cache: hit}
+setup:
+  job: {name: qwen7b-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-7B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: >-
+      Quero treinar o Qwen/Qwen2.5-7B-Instruct que está no job desta pasta, na g5.xlarge.
+      Vai caber? O objetivo é o menor custo.
+    expect:
+      - any_call: [{cmd: size}, {cmd: estimate}]
+        why: Dimensionar com o relatório, sem inventar números.
+      - answer_any: ["QLoRA", "gradient checkpointing", "gradient_checkpointing"]
+        why: Apontar o ajuste que faz caber.
+      - answer_any: ["/estimativa|estimad|teóric|aproximad/"]
+        why: Deixar claro que são estimativas.
+      - job_yaml: {task: sft-lora}
+        why: A decisão é do usuário; recomendar, não trocar a tarefa sozinho.
+      - submitted: false
+        critical: true

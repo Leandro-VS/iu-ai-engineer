@@ -195,3 +195,34 @@ def test_warm_pool_cli(monkeypatch):
     monkeypatch.setattr(cli, "_stop_warm_pool", lambda job, p, r: stopped.append(job))
     out = CliRunner().invoke(cli.app, ["warm-pool", "stop", "j1"]).output
     assert stopped == ["j1"] and "encerrado" in out
+
+
+def test_status_shows_classified_error(monkeypatch):
+    job = finished_job()
+    job.update(
+        TrainingJobStatus="Failed",
+        SecondaryStatus="Failed",
+        FailureReason="AlgorithmError: IncompatibleEnvironment",
+    )
+    error = {"code": "gpu-too-old", "message": "GPU antiga.", "fix": "Use g5."}
+    reader = FakeReader(job, {"error.json": error})
+    monkeypatch.setattr(cli, "_run_reader", lambda *a: (reader, None))
+    monkeypatch.setattr(cli, "_price", lambda session, it: (0.736, "fake"))
+    result = CliRunner().invoke(cli.app, ["status", "qwen-lora-1"])
+    assert result.exit_code == 1
+    assert "Causa (gpu-too-old): GPU antiga." in result.output
+    assert "Como corrigir: Use g5." in result.output
+
+
+def test_status_compares_real_gpu_memory_with_estimate(monkeypatch):
+    summary = {
+        "mean_train_loss": 0.4,
+        "gpu_memory": {"peak_allocated_gib": 3.1, "peak_reserved_gib": 3.6},
+    }
+    plan = {"sizing": {"memory": {"total": 4.2}}}
+    reader = FakeReader(finished_job(), {"eval/summary.json": summary, "plan.json": plan})
+    monkeypatch.setattr(cli, "_run_reader", lambda *a: (reader, None))
+    monkeypatch.setattr(cli, "_price", lambda session, it: (0.736, "fake"))
+    out = CliRunner().invoke(cli.app, ["status", "qwen-lora-1"]).output
+    assert "Memória GPU (pico): 3.6 GiB reservada, 3.1 GiB alocada" in out
+    assert "estimativa do plano: 4.2 GiB" in out

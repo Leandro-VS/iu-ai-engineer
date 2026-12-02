@@ -1,0 +1,18 @@
+id: requirements-torch
+skill: sagemaker-images
+description: requirements.txt reinstala o torch. O agente aponta que o torch já vem na imagem.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+  files:
+    requirements.txt: |
+      torch==2.5.1
+      transformers>=4.57,<4.58
+      peft>=0.22,<0.23
+      accelerate>=1.10
+turns:
+  - say: Revisa o requirements.txt desse job? Quero garantir que vai funcionar na imagem.
+    expect:
+      - answer_any: ["torch"]
+      - answer_any: ["/já vem|vem na imagem|da imagem|na imagem/"]
+        why: Reinstalar o torch troca o da imagem (erro torch-replaced ou cuda-mismatch).

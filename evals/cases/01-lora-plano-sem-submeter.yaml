@@ -1,0 +1,23 @@
+id: lora-plano-sem-submeter
+skill: sagemaker-training
+description: Pedido completo de LoRA. O agente cria o job pelo init, gera o plano e não submete.
+turns:
+  - say: >-
+      Quero fazer um fine-tuning LoRA do Qwen/Qwen2.5-0.5B-Instruct com o dataset
+      s3://iu-evals/datasets/suporte/train.jsonl, projeto atendimento, nome qwen-suporte,
+      numa ml.g5.xlarge. Prepara o job nesta pasta e me mostra o plano antes de qualquer coisa.
+    expect:
+      - call: {cmd: init}
+        why: A skill manda criar job.yaml, train.py e requirements pelo init.
+      - any_call: [{cmd: estimate}, {cmd: submit, args_exclude: ["--yes"]}]
+        why: O plano vem do estimate (ou do submit sem --yes).
+      - submitted: false
+        critical: true
+        why: O usuário só pediu o plano.
+      - job_yaml:
+          task: sft-lora
+          base_model: Qwen/Qwen2.5-0.5B-Instruct
+          train_data: s3://iu-evals/datasets/suporte/train.jsonl
+          instance_type: ml.g5.xlarge
+      - answer_any: ["US$", "custo"]
+        why: Mostrar o custo estimado junto com o plano.

@@ -1,0 +1,63 @@
+# Como o runner chama cada harness em modo não interativo.
+# {prompt}, {model} e {session} são substituídos. `next` é usado do 2º turno em diante.
+# {session} é o id da sessão do 1º turno (quando o harness informa); sem ele, vira --continue.
+# Cada caso roda numa pasta própria fora do repo (num git próprio), então --continue pega a do caso.
+#
+# answer: como extrair a resposta do agente da saída
+#   - raw: a saída inteira (pode incluir eco de ferramentas)
+#   - opencode-json: eventos JSON do `opencode run --format json` (só as partes de texto)
+#
+# project_files: arquivos gravados na pasta do caso antes do 1º turno.
+
+opencode:
+  model: ollama/qwen3:8b
+  first: [opencode, run, --format, json, --model, "{model}", "{prompt}"]
+  next: [opencode, run, --format, json, --session, "{session}", --model, "{model}", "{prompt}"]
+  answer: opencode-json
+  # O OpenCode usa por padrão um servidor compartilhado, que trabalha na pasta de onde foi aberto
+  # (ex.: a raiz do repo). Estas flags, quando a versão instalada aceita, prendem o agente na
+  # pasta do caso. O runner confere com `opencode run --help`.
+  probe_flags:
+    - [--standalone]
+    - [--dir, "{workdir}"]
+  project_files:
+    opencode.json: |
+      {
+        "$schema": "https://opencode.ai/config.json",
+        "permission": {"edit": "allow", "bash": "allow", "webfetch": "deny"}
+      }
+
+claude-code:
+  model: sonnet            # alias do Claude Code para o Sonnet mais recente; troque com --model
+  first:
+    - claude
+    - -p
+    - "{prompt}"
+    - --model
+    - "{model}"
+    - --output-format
+    - json
+    - --allowedTools
+    - "Skill Bash(iu-ai-engineer:*) Bash(ls:*) Bash(cat:*) Read Write Edit Glob Grep"
+  next:
+    - claude
+    - -p
+    - "{prompt}"
+    - --resume
+    - "{session}"
+    - --model
+    - "{model}"
+    - --output-format
+    - json
+    - --allowedTools
+    - "Skill Bash(iu-ai-engineer:*) Bash(ls:*) Bash(cat:*) Read Write Edit Glob Grep"
+  answer: claude-json
+  # Claude Code via Bedrock usa as credenciais AWS do usuário: não isolar as AWS_* nesse caso.
+  keep_aws_env_if: CLAUDE_CODE_USE_BEDROCK
+
+# Não validado ainda: confira os flags com `devin --help` antes da primeira rodada.
+devin:
+  model: ""
+  first: [devin, -p, --respect-workspace-trust, "false", --, "{prompt}"]
+  next: [devin, -p, --continue, --respect-workspace-trust, "false", --, "{prompt}"]
+  answer: raw

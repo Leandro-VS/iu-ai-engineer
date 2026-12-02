@@ -1,0 +1,3 @@
+# Usado pelo submit quando task = sft-qlora: as mesmas dependências + bitsandbytes (pesos em 4 bits).
+-r requirements.txt
+bitsandbytes>=0.49  # 0.49+ tem suporte a CUDA 13 (imagens PyTorch 2.9+)

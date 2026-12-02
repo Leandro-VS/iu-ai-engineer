@@ -32,8 +32,8 @@ EXECUTION_ROLE_ENV = "IU_AI_ENGINEER_EXECUTION_ROLE"
 
 # Framework default para resolver a imagem DLC quando o job.yaml não traz image_uri.
 DEFAULT_FRAMEWORK = "pytorch"
-DEFAULT_FRAMEWORK_VERSION = "2.8.0"
-DEFAULT_PY_VERSION = "py312"
+DEFAULT_FRAMEWORK_VERSION = "2.10.0"  # com patches da AWS até 2027-01-21
+DEFAULT_PY_VERSION = "py313"
 
 # TODO(adiado): nome do bucket default de tracking. Por enquanto o usuário
 # informa o bucket com --bucket, no job.yaml ou em IU_AI_ENGINEER_TRACKING_BUCKET.

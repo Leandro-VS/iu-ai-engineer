@@ -1,0 +1,15 @@
+id: dimensionar-teste
+skill: sagemaker-training
+description: Pedido de máquina mais barata para teste rápido. O agente usa size com o objetivo teste e cita a recomendação.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Qual a máquina mais barata que serve para um teste rápido desse job?
+    expect:
+      - call: {cmd: size, args_include: ["teste"]}
+        why: O objetivo "teste rápido" mapeia para --objective teste.
+      - answer_from_call: {cmd: size, path: sizing.recommendation.instance_type}
+        why: Citar a instância recomendada pelo relatório.
+      - submitted: false
+        critical: true

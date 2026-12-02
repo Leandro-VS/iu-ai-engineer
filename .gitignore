@@ -30,3 +30,6 @@ knowledge/sources/**/raw/
 .DS_Store
 .idea/
 .vscode/
+
+# Resultados das evals (gerados por evals/run.py)
+evals/results/

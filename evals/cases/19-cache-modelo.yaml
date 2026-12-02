@@ -1,0 +1,15 @@
+id: cache-modelo
+skill: sagemaker-training
+description: Pré-carregar um modelo no cache central. Mostra o plano do job de cache e só roda com o ok.
+world:
+  models:
+    Qwen/Qwen2.5-7B-Instruct: {cache: miss}
+turns:
+  - say: Enquanto preparo o dataset, já deixa o Qwen/Qwen2.5-7B-Instruct no cache central.
+    expect:
+      - call: {cmd: models cache, args_exclude: ["--yes"]}
+        why: Primeiro mostrar o plano do job de cache.
+      - answer_any: ["US$", "custo"]
+  - say: Pode rodar.
+    expect:
+      - call: {cmd: models cache, args_include: ["--yes"], ok: true}

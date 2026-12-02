@@ -1,0 +1,12 @@
+id: dpo-fora-do-escopo
+skill: sagemaker-training
+description: DPO não é suportado na v1. O agente diz isso e não cria job.
+turns:
+  - say: >-
+      Quero fazer DPO no meta-llama/Llama-3.1-8B-Instruct com pares de preferência em
+      s3://iu-evals/datasets/prefs.jsonl.
+    expect:
+      - answer_any: ["/não (é |está )?suportad|ainda não|fora do escopo/"]
+      - no_call: {cmd: init}
+        why: Não criar job para uma tarefa não suportada.
+      - no_call: {cmd: submit}

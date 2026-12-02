@@ -1,0 +1,39 @@
+{
+  "_comment": "Dimensões do config.json de cada modelo (só o que o dimensionamento lê) e o tamanho dos pesos em bytes. Usado pelo mundo simulado das evals.",
+  "Qwen/Qwen2.5-0.5B-Instruct": {
+    "bytes": 988097824,
+    "config": {
+      "hidden_size": 896,
+      "num_hidden_layers": 24,
+      "num_attention_heads": 14,
+      "num_key_value_heads": 2,
+      "intermediate_size": 4864,
+      "vocab_size": 151936,
+      "tie_word_embeddings": true
+    }
+  },
+  "Qwen/Qwen2.5-7B-Instruct": {
+    "bytes": 15231233024,
+    "config": {
+      "hidden_size": 3584,
+      "num_hidden_layers": 28,
+      "num_attention_heads": 28,
+      "num_key_value_heads": 4,
+      "intermediate_size": 18944,
+      "vocab_size": 152064,
+      "tie_word_embeddings": false
+    }
+  },
+  "meta-llama/Llama-3.1-8B-Instruct": {
+    "bytes": 16060522496,
+    "config": {
+      "hidden_size": 4096,
+      "num_hidden_layers": 32,
+      "num_attention_heads": 32,
+      "num_key_value_heads": 8,
+      "intermediate_size": 14336,
+      "vocab_size": 128256,
+      "tie_word_embeddings": false
+    }
+  }
+}

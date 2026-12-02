@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import os
-import warnings
 from typing import Any
 
 from iu_ai_engineer.aws.credentials import describe_credentials
 from iu_ai_engineer.aws.pricing import training_price
 from iu_ai_engineer.core.config import RUNS_PREFIX
 from iu_ai_engineer.core.job_spec import JobSpec
-from iu_ai_engineer.core.plan import Identity, ModelStatus, Price, Resolved, WarmPoolPool
+from iu_ai_engineer.core.plan import Identity, ModelStatus, Price, WarmPoolPool
 from iu_ai_engineer.models import cache
 
 PLAN_FILE = "plan.json"  # gravado pelo submit no prefixo do run
@@ -44,43 +43,6 @@ class AwsPlanEnvironment:
             expires_at=data.get("expires_at"),
             error=data.get("error"),
         )
-
-    def resolve_image(self, spec: JobSpec, region: str | None) -> Resolved:
-        fw = spec.framework
-        return self.resolve_image_for(
-            fw.name, fw.version, fw.py_version, spec.instance_type, region
-        )
-
-    def resolve_image_for(
-        self,
-        framework: str,
-        version: str,
-        py_version: str,
-        instance_type: str,
-        region: str | None,
-    ) -> Resolved:
-        # TODO(F2): resolver pelo catálogo gerado (catalogs/image_catalog.json).
-        if not region:
-            return Resolved(value=None, source="região AWS não definida")
-        try:
-            # O SDK emite SyntaxWarning de docstrings na primeira importação; não é nosso.
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)
-                from sagemaker.core import image_uris
-        except ImportError:
-            return Resolved(value=None, source="SDK do SageMaker não instalado")
-        try:
-            uri = image_uris.retrieve(
-                framework,
-                region=region,
-                version=version,
-                py_version=py_version,
-                instance_type=instance_type,
-                image_scope="training",
-            )
-        except Exception as exc:
-            return Resolved(value=None, source=f"erro no SDK: {exc}")
-        return Resolved(value=uri, source="sagemaker-sdk")
 
     def model_status(self, spec: JobSpec, bucket: str | None) -> ModelStatus:
         if spec.model_from_s3:
@@ -176,3 +138,84 @@ class AwsPlanEnvironment:
                 )
             )
         return pools
+
+    # --- Dimensionamento ---------------------------------------------------------------
+
+    MODEL_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json")
+    SAMPLE_BYTES = 2 * 1024**2
+
+    def model_files(
+        self, spec: JobSpec, model: ModelStatus
+    ) -> tuple[dict | None, str | None, dict | None]:
+        """config.json e tokenizer do modelo: do S3 (cache ou URI s3://) ou do Hub."""
+        texts: dict[str, str | None] = {}
+        if model.s3_uri and model.cache in ("hit", "n/a"):
+            bucket, _, prefix = model.s3_uri.removeprefix("s3://").partition("/")
+            s3 = self._boto().client("s3")
+            for name in self.MODEL_FILES:
+                try:
+                    body = s3.get_object(Bucket=bucket, Key=f"{prefix.rstrip('/')}/{name}")["Body"]
+                    texts[name] = body.read().decode("utf-8")
+                except Exception:
+                    texts[name] = None
+        elif model.source == "hub":
+            from huggingface_hub import hf_hub_download
+
+            for name in self.MODEL_FILES:
+                try:
+                    path = hf_hub_download(
+                        spec.base_model,
+                        name,
+                        revision=model.commit or spec.base_model_revision,
+                        token=os.environ.get("HF_TOKEN"),
+                    )
+                    with open(path, encoding="utf-8") as f:
+                        texts[name] = f.read()
+                except Exception:
+                    texts[name] = None
+        config = json.loads(texts["config.json"]) if texts.get("config.json") else None
+        tok_config = (
+            json.loads(texts["tokenizer_config.json"])
+            if texts.get("tokenizer_config.json")
+            else None
+        )
+        return config, texts.get("tokenizer.json"), tok_config
+
+    def dataset_sample(self, uri: str) -> tuple[str, int, int]:
+        """Primeiros ~2 MB do dataset (o 1º arquivo, se for um prefixo) e o tamanho total."""
+        bucket, _, key = uri.removeprefix("s3://").partition("/")
+        s3 = self._boto().client("s3")
+        if key and not key.endswith("/"):
+            keys = [(key, s3.head_object(Bucket=bucket, Key=key)["ContentLength"])]
+        else:
+            keys = []
+            paginator = s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=bucket, Prefix=key):
+                keys += [
+                    (o["Key"], o["Size"])
+                    for o in page.get("Contents", [])
+                    if o["Key"].endswith((".jsonl", ".json"))
+                ]
+            if not keys:
+                raise ValueError("nenhum arquivo .jsonl no prefixo")
+        total = sum(size for _, size in keys)
+        first_key, first_size = keys[0]
+        end = min(first_size, self.SAMPLE_BYTES) - 1
+        body = s3.get_object(Bucket=bucket, Key=first_key, Range=f"bytes=0-{end}")["Body"].read()
+        # Se o 1º arquivo foi lido inteiro e é o único, a contagem é exata.
+        return body.decode("utf-8", errors="ignore"), len(body), total
+
+    def training_quotas(self) -> dict[str, float] | None:
+        """Quota de instâncias para training jobs, por tipo (Service Quotas)."""
+        client = self._boto().client("service-quotas")
+        quotas: dict[str, float] = {}
+        paginator = client.get_paginator("list_service_quotas")
+        try:
+            for page in paginator.paginate(ServiceCode="sagemaker"):
+                for quota in page.get("Quotas", []):
+                    name = quota.get("QuotaName", "")
+                    if name.endswith(" for training job usage"):
+                        quotas[name.removesuffix(" for training job usage")] = quota["Value"]
+        except Exception:
+            return None
+        return quotas

@@ -7,7 +7,6 @@ from iu_ai_engineer.core.plan import (
     Identity,
     ModelStatus,
     Price,
-    Resolved,
     WarmPoolPool,
     build_plan,
     diff,
@@ -22,7 +21,6 @@ class FakeEnv:
         self.identity_value = overrides.get(
             "identity", Identity(ok=True, account="123456789012", arn="arn:x", region="us-east-1")
         )
-        self.image_value = overrides.get("image", Resolved(value="img:1", source="fake"))
         self.model_value = overrides.get(
             "model",
             ModelStatus(
@@ -42,9 +40,6 @@ class FakeEnv:
 
     def identity(self):
         return self.identity_value
-
-    def resolve_image(self, spec, region):
-        return self.image_value
 
     def model_status(self, spec, bucket):
         return self.model_value.model_copy()
@@ -88,7 +83,10 @@ def _no_role_env(monkeypatch):
 def test_ready_plan_has_resolved_config_and_cost():
     plan = build_plan(make_spec(), FakeEnv())
     assert plan.ready, plan.violations
-    assert plan.image.value == "img:1"
+    assert plan.image.value == (
+        "763104351884.dkr.ecr.us-east-1.amazonaws.com/pytorch-training:2.10.0-gpu-py313"
+    )
+    assert plan.image.source == "catálogo"
     assert plan.execution_role.source == "job.yaml"
     assert plan.config["tags"]["project"] == "demo"
     # 4 h (default) × US$ 1,41/h
@@ -114,10 +112,7 @@ def test_blocks_when_worst_case_exceeds_cost_limit():
 
 
 def test_blocks_without_role_image_and_credentials():
-    env = FakeEnv(
-        identity=Identity(ok=False, error="sem credencial"),
-        image=Resolved(value=None, source="SDK do SageMaker não instalado"),
-    )
+    env = FakeEnv(identity=Identity(ok=False, error="sem credencial"))
     plan = build_plan(make_spec(execution_role=None), env)
     rules = {v["rule"] for v in plan.violations}
     assert {"aws-credentials", "execution-role-required", "image-required"} <= rules
@@ -235,3 +230,45 @@ def test_warm_pool_reuse_and_other_pools():
     assert plan.warm_pool.reuse_from == "qwen-lora-old"
     assert plan.warm_pool.other_available == ["outro-job"]
     assert any("seguem cobrando" in w for w in plan.warnings)
+
+
+def test_image_from_catalog_rules():
+    old = make_spec(framework={"version": "2.8.0", "py_version": "py312"})
+    plan = build_plan(old, FakeEnv())
+    assert plan.ready  # imagem antiga ainda existe: aviso, não bloqueio
+    assert any("fora do período de patches" in w and "2.10.0" in w for w in plan.warnings)
+
+    missing = make_spec(framework={"version": "9.9.9", "py_version": "py312"})
+    assert "image-required" in {v["rule"] for v in build_plan(missing, FakeEnv()).violations}
+
+    custom = make_spec(image_uri="123456789012.dkr.ecr.us-east-1.amazonaws.com/minha:1")
+    assert "image-not-in-catalog" in {v["rule"] for v in build_plan(custom, FakeEnv()).violations}
+
+    pinned = make_spec(
+        image_uri="763104351884.dkr.ecr.us-east-1.amazonaws.com/pytorch-training:"
+        "2.10.0-gpu-py313-cu130-ubuntu22.04-sagemaker"
+    )
+    plan = build_plan(pinned, FakeEnv())
+    assert plan.ready and plan.image.source == "job.yaml"
+
+
+def test_compatibility_between_task_instance_and_image():
+    v100 = build_plan(make_spec(instance_type="ml.p3.2xlarge"), FakeEnv())
+    violation = next(v for v in v100.violations if v["rule"] == "gpu-too-old")
+    assert "V100" in violation["message"] and "7.0" in violation["message"]
+    assert "g4dn" in violation["fix"]
+
+    # Com a imagem 2.8 (CUDA 12.9), a V100 funciona: só o aviso de versão antiga.
+    old_image = make_spec(
+        instance_type="ml.p3.2xlarge", framework={"version": "2.8.0", "py_version": "py312"}
+    )
+    assert "gpu-too-old" not in {v["rule"] for v in build_plan(old_image, FakeEnv()).violations}
+
+    cpu_qlora = build_plan(make_spec(task="sft-qlora", instance_type="ml.m5.xlarge"), FakeEnv())
+    assert "qlora-needs-gpu" in {v["rule"] for v in cpu_qlora.violations}
+    cpu_lora = build_plan(make_spec(instance_type="ml.m5.xlarge"), FakeEnv())
+    assert any("não tem GPU" in w for w in cpu_lora.warnings)
+
+    t4 = build_plan(make_spec(instance_type="ml.g4dn.xlarge"), FakeEnv())
+    assert t4.gpu["gpu"] == "T4" and t4.image_info["cuda"] == "cu130"
+    assert "T4 16 GiB × 1 (compute 7.5, sem bf16)" in render_plan(t4)

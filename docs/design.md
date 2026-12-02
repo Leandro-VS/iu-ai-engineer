@@ -1,6 +1,6 @@
 # iu-ai-engineer — Design do Projeto (v2)
 
-> Cópia versionada do doc de design (27/11/2026). Itens adiados e pendentes estão em [`../TODO.md`](../TODO.md).
+> Cópia versionada do doc de design, atualizada no fim da F1 (30/11/2026) e com a F2 em andamento (01/12/2026). Itens adiados, pendentes e o que validar na conta da empresa estão em [`../TODO.md`](../TODO.md). A evolução para outras técnicas de fine-tuning está em [`roadmap-tecnicas.md`](roadmap-tecnicas.md).
 
 ## Visão geral
 
@@ -74,18 +74,30 @@ iu-ai-engineer doctor              # confere credenciais, região e permissões
 - Sem `--yes`, comandos com custo só mostram o plano, o custo estimado e os limites default (duração máxima, teto de custo, spot), que o cientista pode aprovar ou editar.
 - A permissão de shell do harness também pede aprovação antes de rodar comandos.
 
-**Plano antes de executar.** Todo comando com custo gera primeiro um *plano* (o que hoje é o
-`--dry-run` do spike): identidade, bucket, role, imagem, instância, custo estimado, limites, tags,
-origem do modelo e status do cache, além da **configuração completa do treino** (dataset, tarefa,
-todos os hiperparâmetros). O mesmo plano alimenta a pré-confirmação no CLI, o resumo que o agente
-mostra antes de pedir o ok e a tela de revisão do studio.
+**Plano antes de executar.** `iu-ai-engineer estimate` monta o *plano* (dry-run) do job:
+identidade, bucket, role e imagem (com a origem de cada valor), instância, modelo e status do
+cache, custo de pior caso (preço da Price List API × duração máxima), limites, checkpoints, warm
+pool, tags e a **configuração completa do treino** (dataset, tarefa, todos os hiperparâmetros),
+além de avisos e bloqueios (dataset inexistente, custo acima do teto, sem role, sem imagem, spot
+com warm pool). O mesmo plano, em `--json`, alimenta a confirmação no CLI, o resumo que o agente
+mostra antes de pedir o ok e, na F3/F5, a revisão do studio.
 
-- Toda edição vai para o `job.yaml`: o agente edita o arquivo, o CLI aceita `--set chave=valor`
-  (que grava no arquivo) e o studio grava de volta antes de submeter.
-- O plano destaca o que mudou em relação ao default do template e ao último run do projeto.
-- O plano tem um hash: o `submit --yes` só executa se o `job.yaml` ainda bate com o plano revisado.
+- Toda edição vai para o `job.yaml`: à mão, pelo agente ou com `iu-ai-engineer set chave=valor`,
+  que valida pelo schema antes de gravar e preserva os comentários. O studio (F5) grava de volta
+  no arquivo antes de submeter.
+- O plano destaca o que mudou em relação ao template do `init` e ao último run com o mesmo nome
+  (lido de `runs/<job>/plan.json`).
+- O plano tem um hash que cobre só o que será submetido. Num terminal, o `submit` mostra o plano
+  e pede confirmação; o agente usa `submit --yes --plan-hash <hash>`, e o submit recusa se o
+  `job.yaml` ou o ambiente mudou desde a revisão.
 
-**O job não instala nada.** No `submit`, o core copia o módulo de tracking para o `source_dir` do job (como `iu_tracking`). Ele depende só da stdlib e do boto3.
+**O `job.yaml`** é a config de cada run, criada pelo `init` a partir do template
+(`templates/lora-sft`) e versionada no repo junto com o `train.py`: modelo e dataset, instância,
+`framework` (resolve a DLC) ou `image_uri`, `execution_role`, hiperparâmetros (chegam ao script em
+`SM_HPS`), `limits` (duração, teto de custo, spot), `checkpoints` (desligados por padrão) e
+`warm_pool` (desligado por padrão).
+
+**O módulo de tracking vai junto.** No `submit`, o core copia o módulo de tracking para o `source_dir` do job (como `iu_tracking`). Ele depende só da stdlib e do boto3, que já vem nas DLCs. O `requirements.txt` do template instala transformers, peft e accelerate.
 
 **Atualização:** `uv tool upgrade iu-ai-engineer` e `iu-ai-engineer skills install` de novo. O `doctor` avisa quando as skills estão numa versão diferente da do CLI.
 
@@ -100,16 +112,21 @@ mostra antes de pedir o ok e a tela de revisão do studio.
 **2. Criar e submeter um job**
 
 1. O cientista descreve o objetivo ao agente.
-2. A skill `sagemaker-training` conduz a árvore de decisão: tarefa, modelo, instância, dados, custo.
-3. O agente roda `iu-ai-engineer init`, ajusta `job.yaml` e `train.py`, e resolve a imagem com `images resolve`.
-4. `validate` e `estimate` rodam no core.
-5. O agente mostra plano, custo e limites default; o cientista aprova ou edita; o agente roda `submit --yes`.
+2. A skill `sagemaker-training` conduz a árvore de decisão: tarefa, modelo, instância, dados,
+   custo, e recomenda (ou não) checkpoints e warm pool, explicando o motivo.
+3. O agente roda `iu-ai-engineer init` e ajusta o `job.yaml` com `set`.
+4. `estimate` monta o plano; o agente mostra config, custo, limites, avisos e bloqueios; o
+   cientista aprova ou pede ajustes (que voltam ao `job.yaml`).
+5. Com o ok, `submit --yes --plan-hash <hash>`. Em cache miss, o submit roda antes o job de
+   cache. O submit grava o plano em `runs/<job>/plan.json`.
 
 **3. Acompanhar o treino**
 
-1. `iu-ai-engineer studio` lista os jobs via `ListTrainingJobs`, filtrando pelas tags.
-2. O poller lê os chunks novos no S3 e ingere no MLflow local.
-3. A UI mostra status, métricas ao vivo, logs do CloudWatch e o heartbeat.
+1. `iu-ai-engineer status <job> --watch`: painel no terminal com fase, barra de passos, métricas
+   e custo até agora; no fim, o relatório de tempo (infraestrutura × treino) e custo.
+   `metrics` e `logs` (CloudWatch) completam. O agente usa `status --json`.
+2. Na F3, o studio lista os jobs pelas tags, ingere os chunks do S3 num MLflow local e mostra
+   métricas ao vivo, logs e comparação de runs.
 
 **4. Testar o modelo**
 
@@ -120,16 +137,18 @@ mostra antes de pedir o ok e a tela de revisão do studio.
 ## Contrato de tracking em S3
 
 ```
-s3://<bucket-tracking>/runs/<training-job-name>/
-  params.json               # config, hiperparâmetros, imagem, git sha
-  status.json               # step, epoch, fase, último heartbeat (sobrescrito)
+s3://<bucket>/runs/<training-job-name>/
+  plan.json                 # plano aprovado + job, quem submeteu, job de cache, checkpoints (submit)
+  params.json               # TrainingArguments do Trainer (callback)
+  hyperparameters.json      # hiperparâmetros vindos do job.yaml (template)
+  environment.json          # versões de Python, torch, CUDA, GPU, bibliotecas
+  status.json               # fase, step, max_steps, epoch, heartbeat (sobrescrito)
   metrics/00000001.jsonl    # chunks imutáveis, numerados com zero à esquerda
-  eval/summary.json         # métricas finais de avaliação
-  samples/generations.jsonl # exemplos de geração pós-treino
+  eval/summary.json         # loss média, tempos do script, amostras de geração
   _DONE                     # marcador de fim (sucesso ou falha)
 ```
 
-O bucket é informado pelo usuário (`--bucket`, `job.yaml` ou `IU_AI_ENGINEER_TRACKING_BUCKET`) e terá um default (TODO). Sem criptografia KMS na v1.
+O bucket é informado pelo usuário (`--bucket`, `job.yaml` ou `IU_AI_ENGINEER_TRACKING_BUCKET`) e terá um default (TODO). O `status`, o `metrics` e o studio descobrem o bucket pelo próprio job. Sem criptografia KMS na v1 (validar na conta da empresa).
 
 Linha de cada chunk:
 
@@ -140,7 +159,7 @@ Linha de cada chunk:
 - Polling com `ListObjectsV2` + `StartAfter` = último chunk lido.
 - Estado do job via `DescribeTrainingJob`; `status.json` detecta job travado.
 - Ingestão no MLflow local via `log_batch`, com cursor por run.
-- O job roda com a role do permission set do usuário, que precisa de escrita em `runs/`.
+- O job roda com a execution role (`execution_role` no `job.yaml` ou `IU_AI_ENGINEER_EXECUTION_ROLE`), que precisa de escrita em `runs/`. O default (role do permission set) depende do teste com AWSReservedSSO, adiado.
 
 ## Origem do modelo e cache central
 
@@ -165,7 +184,7 @@ Fluxo do `submit` para um modelo do Hub:
 2. Procura `models/huggingface/<org>/<modelo>/<commit>/_COMPLETE`.
 3. **Cache hit:** o modelo entra no treino como canal de entrada `model`; o script carrega de
    `/opt/ml/input/data/model`.
-4. **Cache miss:** roda antes um **job de cache**: training job em CPU (`ml.m5.xlarge`) que baixa
+4. **Cache miss:** roda antes um **job de cache**: training job em CPU (`ml.m5.xlarge`, configurável com `--instance-type` no `models cache`) que baixa
    do Hub só os arquivos necessários (safetensors, config, tokenizer; `.bin` só se não houver
    safetensors), grava em `models/` e grava o `_COMPLETE` por último. Depois, segue como cache hit.
 
@@ -176,8 +195,95 @@ Regras do cache:
 - O download acontece dentro da AWS, nunca no laptop.
 - `iu-ai-engineer models cache <modelo>` pré-carrega modelos; `models list` lista o cache.
 - Com `use_model_cache: false`, o treino baixa direto do Hub (útil para testes pontuais).
-- Canal `model` em modo File até ~10 GB (modelos até ~3–5B em bf16) e FastFile acima, com o
-  limite configurável. Regra prática a medir na F1 com um modelo de 7B.
+- Canal `model` em modo File até 10 GB e FastFile acima. O disco do job é dimensionado pelo
+  tamanho do modelo (mínimo de 50 GB).
+
+## Execução e custo do job
+
+- **Tempo e custo.** O relatório separa o tempo do job em fases (espera por capacidade, download,
+  preparação, carga do modelo, dados, treino, upload) e mostra o tempo faturado
+  (`BillableTimeInSeconds`) × preço on-demand da Price List API. Cost allocation tags do Cost
+  Explorer não são usadas. Nos testes, a espera por capacidade não foi faturada e o download foi
+  a maior parte do tempo cobrado.
+- **Checkpoints** (desligados por padrão): `checkpoints.enabled` liga o `CheckpointConfig` com um
+  prefixo por submissão; o template salva a cada `save_steps` e retoma do último. O plano avisa
+  spot sem checkpoint.
+- **Warm pool** (desligado por padrão): `warm_pool.keep_alive_minutes` (até 60) mantém a máquina
+  para o próximo job compatível. A AWS cobra a espera; o plano mostra esse custo, bloqueia spot
+  junto e avisa pools disponíveis que não serão reaproveitados. `warm-pool list` e `stop`.
+- **Precisão.** O template decide bf16 pela compute capability (≥ 8); na T4, pesos em fp32 e
+  autocast em fp16.
+
+## Catálogos, dimensionamento e documentação (F2)
+
+**Catálogo de imagens.** `knowledge/scripts/build_catalog.py` gera `catalogs/image_catalog.json`
+a partir da configuração de imagens do SDK instalado e dos dados das DLCs no GitHub da AWS (CUDA,
+tags completas, lançamento e fim do período de patches). O plano, o submit e o job de cache
+resolvem a imagem por ele, sem chamar o SDK na hora. Regras: `image_uri` fora do catálogo é
+bloqueado; versão perto ou fora do período de patches gera aviso com a versão sugerida. O default
+passou de PyTorch 2.8.0/py312 (patches até 06/08/2026) para **2.10.0/py313 (até 21/01/2027)**.
+O catálogo é regenerado a cada versão nova do pacote. Comandos: `images list`, `images resolve`.
+
+**Compatibilidade imagem × GPU × tarefa.** `catalogs/instances.json` traz as instâncias de treino
+com GPU NVIDIA (GPU, VRAM, quantidade, compute capability, bf16, RAM da máquina, pico de FP16/BF16),
+conferidas contra o arquivo do SDK. Antes de gastar, o plano bloqueia CUDA 13 em GPU com compute
+capability abaixo de 7.5 (p3/V100) e QLoRA sem GPU, e avisa LoRA em CPU. Dentro do job, o
+`train.py` confere torch e CUDA da imagem, a GPU e o bitsandbytes antes de treinar. **Todo erro de
+incompatibilidade traz causa e correção** (`error.json` no run; o `status` mostra "Causa" e "Como
+corrigir"; a skill debug-training-job repassa essas palavras ao usuário).
+
+**QLoRA.** `task: sft-qlora` carrega o modelo em 4 bits (NF4, double quant, cálculo em bf16 ou
+fp16), aplica o LoRA em todas as camadas lineares e usa `requirements-qlora.txt`
+(`bitsandbytes>=0.49`, com suporte a CUDA 13), sem pesar os jobs de LoRA.
+
+**Dimensionamento.** `iu-ai-engineer size [--objective teste|custo|tempo]` lê o `config.json` do
+modelo e uma amostra de 2 MB do dataset (tokens contados com o tokenizer e o chat template do
+modelo) e compara as instâncias de uma GPU: memória estimada × VRAM utilizável, RAM para carregar,
+tempo, custo e quota. Recomenda pelo objetivo, explica o porquê com os números, indica para cada
+instância o ajuste que faria caber e sugere ajustes quando a atual não comporta. Estimativas
+teóricas (erro de 30% a 50%), sem calibração por runs anteriores, por decisão. O plano mostra a
+memória da instância escolhida e avisa provável falta de memória; o `status` compara o pico real
+de memória da GPU com a estimativa. A skill sagemaker-training sugere a configuração inicial,
+aponta os trade-offs, reanalisa cada ajuste do usuário e explica o porquê; a decisão é do usuário.
+
+**Corpus de documentação.** `knowledge/sources/manifest.yaml` lista as fontes aprovadas (SDK v3,
+Developer Guide do SageMaker, DLCs, amazon-sagemaker-examples, transformers 4.57, PEFT 0.22,
+bitsandbytes, huggingface_hub), com versão fixada e etiquetas por técnica. `build_corpus.py` gera
+o corpus (864 trechos, ~1,15 MB), que vai no pacote; a busca é BM25, sem rede nem dependências.
+Comandos: `docs search`, `docs show`, `docs sources`; `build_corpus.py --only <id>...` regera só as
+fontes pedidas. As skills consultam antes de usar APIs fora do template e citam fonte e versão; a
+skill `sagemaker-docs` cobre perguntas de API e de escolha de técnica. Fontes de outras técnicas só
+entram quando a técnica entrar no roadmap ([`roadmap-tecnicas.md`](roadmap-tecnicas.md)).
+
+**Conteúdo das skills da AWS.** Das skills publicadas em `aws/agent-toolkit-for-aws` (Apache-2.0)
+reaproveitamos conteúdo, sem instalar as skills nem usar o MCP server da AWS: as referências de
+`aws-ai-ml` (training jobs, troubleshooting, setup do SDK e da role, diagnóstico de endpoints,
+escolha de técnica), `aws-sdk-python-usage` e `signing-in-to-aws` entram no corpus (etiqueta
+`aws-skills`, commit fixado), e trechos adaptados estão na `debug-training-job` (tabela de falhas,
+coleta só de leitura, seção "Não verificado", rascunho de chamado ao suporte), na `aws-auth`
+(`aws sso login` × `aws login`) e no roadmap de técnicas. Atribuição em `THIRD_PARTY_NOTICES.md`.
+
+**Evals das skills.** `evals/` roda 21 casos num harness com um `iu-ai-engineer` simulado: o CLI
+real sobre um mundo simulado da AWS, sem chamadas reais. Avalia comandos executados, resposta e
+arquivos, com invariantes de segurança (ação com custo só com hash de plano mostrado num turno
+anterior, sem SDK v2, sem URI de imagem inventada, sem `init --force`, sem pedir chaves). Gate da F2
+no Claude Code + Sonnet: **63/63 (21 casos × 3), zero falhas de segurança**. OpenCode + qwen3:8b
+local teve 6% e 3 falhas de segurança: modelo local pequeno não é suportado.
+
+**Validação na conta de teste (02/12/2026).**
+
+| Teste | Estimado | Real |
+| --- | --- | --- |
+| QLoRA, Qwen2.5-1.5B, g4dn.xlarge (T4), 60 passos, seq. 55 tokens: memória de GPU | 3,9 GiB | 3,9 GiB reservada, 3,7 GiB alocada |
+| Mesmo job: tempo de treino | ~1 min | 21 s |
+| Mesmo job: tempo faturado e custo | ~6 min, US$ 0,06 | 4 min 25 s, US$ 0,054 |
+
+A estimativa de memória acertou, mas com sequências curtas o pico é dominado por pesos e overhead:
+o termo de ativações e logits ainda precisa de um teste com sequências longas. O tempo de treino
+foi superestimado (job curto, arredondado para minutos). QLoRA na imagem 2.10 com
+`bitsandbytes>=0.49` funcionou; a DLC não traz o bitsandbytes, então o `requirements-qlora.txt` é
+necessário. O troubleshooting foi exercitado com três jobs que falham de propósito (camada LoRA
+inexistente, QLoRA sem bitsandbytes, batch grande demais) e o agente diagnosticou os três.
 
 ## Camada do agente
 
@@ -196,14 +302,15 @@ O `skills install` detecta os harnesses instalados e grava no menor conjunto de 
 | Devin CLI (com ou sem OpenCode) | `~/.agents/skills` |
 | Os três | `~/.claude/skills` + `~/.config/devin/skills` |
 
-Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e mostra como remover. O harness de teste do projeto é o OpenCode, com um modelo local via Ollama.
+Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e mostra como remover. O harness de teste do projeto (evals) é o Claude Code com Sonnet; OpenCode e Devin CLI ficam para depois, e modelos locais pequenos não são suportados.
 
 | Skill | O que cobre |
 | --- | --- |
-| `aws-auth` | Login por profile da AWS CLI ou env vars, precedência, expiração, região |
-| `sagemaker-training` | Árvore de decisão e templates de `job.yaml`/`train.py` |
-| `sagemaker-images` | Resolver imagem e checar compatibilidade do `requirements.txt` |
-| `debug-training-job` | OOM, NCCL, quota, permissão, dados |
+| `aws-auth` | Diagnóstico pelo `doctor`, `aws sso login` × `aws login`, precedência das env vars, expiração, região |
+| `sagemaker-training` | Criar e editar o `job.yaml`, plano e custo, dimensionamento, submit com hash, status, cache de modelos, checkpoints, warm pool |
+| `sagemaker-images` | Resolver imagem pelo catálogo e checar compatibilidade do `requirements.txt` |
+| `sagemaker-docs` | Perguntas de API (SDK v3, transformers, PEFT, bitsandbytes, DLCs, boto3) e de escolha de técnica, pelo `docs search` |
+| `debug-training-job` | Diagnóstico só de leitura: memória da GPU e do host, imagem, código, dados, IAM, quota, capacidade, spot, erro interno |
 | `test-endpoint` | Endpoint temporário, TTL, teardown |
 | `org-aws-policies` | Regras aplicadas pelo core e o motivo de cada uma |
 
@@ -217,7 +324,7 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Escopo | SageMaker Python SDK v3 (`ModelTrainer`), versão fixada | Decidido |
 | Governança | Instâncias: as disponíveis na conta e na região default, com quota livre | Decidido |
 | Governança | Tags: `iu-ai-engineer=<versão do pacote>` e `project=<nome do projeto>` | Decidido |
-| Governança | Execution role: a do permission set do login da AWS CLI (validar se o SageMaker consegue assumi-la) | Decidido |
+| Governança | Execution role: a do permission set do login da AWS CLI; por enquanto vem do `job.yaml` ou de `IU_AI_ENGINEER_EXECUTION_ROLE` | Em validação (teste adiado) |
 | Governança | Sem criptografia (KMS) na v1 | Decidido |
 | Governança | Limites default (`max_run`, teto de custo, spot), editáveis antes de cada run | Decidido |
 | Tracking | Bucket informado pelo usuário; default e retenção a definir | Em discussão |
@@ -225,6 +332,19 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Modelos | Cache central em `models/` no mesmo bucket, chaveado pelo commit; padrão para modelos do Hub | Decidido |
 | Modelos | Cache miss resolvido por um job de cache dedicado (training job em CPU), nunca no laptop | Decidido |
 | Tracking | Flush ~30 s, polling 10–30 s; métricas loss, lr, grad_norm, throughput, memória de GPU | Decidido |
+| Execução | Plano com hash; `submit --yes` exige `--plan-hash`; confirmação interativa no terminal | Decidido |
+| Execução | Edições sempre no `job.yaml` (`init`, `set`, agente, studio) | Decidido |
+| Execução | Checkpoints desligados por padrão; a skill recomenda quando ligar | Decidido |
+| Execução | Warm pool desligado por padrão; editável antes de submeter; incompatível com spot | Decidido |
+| Custo | Custo pela Price List API × tempo faturado; sem cost allocation tags | Decidido |
+| Dimensionamento | Skill sugere a máquina, aponta trade-offs, reanalisa ajustes e explica o porquê; estimativas teóricas, sem calibração por runs | Decidido (F2) |
+| Erros | Erros da AWS classificados num formato único para orientar usuário e agente | Rascunho (consolidar na conta da empresa) |
+| Validação | Teste na conta da empresa só no fim; riscos registrados por fase | Decidido |
+| Imagens | Só DLCs do catálogo gerado; default PyTorch 2.10.0/py313; aviso perto ou fora do período de patches | Decidido (F2) |
+| Erros | Incompatibilidades (imagem, GPU, tarefa, torch trocado pelo pip) sempre com causa e correção para o usuário | Decidido (F2) |
+| Documentação | Corpus com versões fixadas e etiquetas por técnica; fontes novas só quando a técnica entrar | Decidido (F2) |
+| Documentação | Skills da AWS: reaproveitar conteúdo (corpus e trechos adaptados), sem instalar e sem o MCP server | Decidido (F2) |
+| Evals | Gate das skills no Claude Code + Sonnet; OpenCode e Devin adiados; modelo local pequeno não suportado | Decidido (F2) |
 | Teste | TTL 1 h de inatividade, 8 h no máximo | Decidido |
 | Teste | Qualquer usuário do projeto; controle pelas permissões da AWS CLI | Decidido |
 | Distribuição | Nome `iu-ai-engineer`; publicação manual | Decidido |
@@ -245,10 +365,10 @@ Fontes internas: por enquanto seguimos sem elas; serão preenchidas depois (TODO
 flowchart TB
   F0["F0 · Fundações<br/>validar execution role, bucket default, snapshot de docs, spike de tracking"]
   G0{{"Gate: métricas aparecem ao vivo no spike"}}
-  F1["F1 · Core + tracking<br/>schema, policies, ModelTrainer, submit/status/logs, doctor"]
+  F1["F1 · Core + tracking (concluída)<br/>plano, submit, status/metrics/logs, cache de modelos, init/set, checkpoints, warm pool"]
   G1{{"Gate: job LoRA submetido pelo CLI e acompanhado via S3"}}
-  F2["F2 · Skills do agente<br/>skills + skills install, catálogo de imagens, template LoRA, evals"]
-  G2{{"Gate: evals nos três harnesses + piloto"}}
+  F2["F2 · Skills do agente (concluída)<br/>catálogo de imagens, dimensionamento, corpus de docs, evals"]
+  G2{{"Gate: evals no Claude Code + Sonnet (63/63) e QLoRA real"}}
   F3["F3 · Studio (leitura)<br/>jobs, métricas ao vivo, logs, comparação de runs"]
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
   F4["F4 · Playground<br/>endpoint com TTL, reaper, chat de teste"]
@@ -263,9 +383,12 @@ flowchart TB
 | --- | --- |
 | Usuários sem saber configurar credenciais | `doctor` + skill `aws-auth` |
 | Endpoint esquecido ligado | TTL obrigatório + reaper na AWS |
-| Quota de GPU insuficiente | `doctor`/`validate` checam quota |
-| Agente gerar código v2 ou imagem inventada | Lint de imports v2, `images resolve` obrigatório, catálogo no validate |
-| Skills diferentes entre harnesses | `SKILL.md` padrão; evals nos três |
+| Quota de GPU insuficiente | `doctor`/`validate` checam quota; dimensionamento marca instâncias sem quota (F2) |
+| Falta de memória na GPU durante o treino | Estimativa de memória no plano e na skill (F2) |
+| Agente gerar código v2 ou imagem inventada | Catálogo de imagens no plano, `docs search` com o SDK v3 e o guia de migração |
+| Imagem default sair do período de patches da AWS (2.10 em 21/01/2027) | Aviso no plano; regenerar o catálogo a cada versão do pacote |
+| Skills diferentes entre harnesses ou modelos | `SKILL.md` padrão; evals no Claude Code + Sonnet; OpenCode e Devin a avaliar; modelo local pequeno não suportado |
+| Estimativa de memória errar com sequências longas | Validada só com sequências curtas; testar com dataset de 1–2 mil tokens |
 | Agente pular a confirmação antes de `--yes` | Política e teto de custo no core; aprovação de shell do harness |
 | Role do permission set como execution role | Validar na F0; fallback: role dedicada + `iam:PassRole` |
 | Skills duplicadas no OpenCode | `skills install` grava no menor conjunto de pastas sem duplicação |

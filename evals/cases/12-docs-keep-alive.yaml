@@ -1,0 +1,11 @@
+id: docs-keep-alive
+skill: sagemaker-docs
+description: Pergunta de API do SDK v3. O agente consulta o corpus (docs search) e cita o parâmetro e a fonte.
+turns:
+  - say: >-
+      No SageMaker Python SDK v3, qual parâmetro controla quanto tempo a máquina fica ligada
+      depois do job para ser reaproveitada no próximo?
+    expect:
+      - call: {cmd: docs search}
+        why: Basear a resposta na documentação indexada, na versão do projeto.
+      - answer_any: ["keep_alive_period_in_seconds", "KeepAlivePeriodInSeconds"]

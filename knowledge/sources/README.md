@@ -1,6 +1,12 @@
 # sources/
 
-Snapshots das fontes públicas. Cada snapshot fica numa pasta com um `SOURCE.md`
-dizendo a URL, a data e o commit. Conteúdo bruto grande vai em `raw/` (ignorado pelo git).
+`manifest.yaml` lista as fontes do corpus do `iu-ai-engineer docs search`: repositório e
+versão fixada (tag ou commit) ou URL, e as etiquetas por técnica. Aprovadas em 30/11/2026.
 
-TODO(F0): primeiro snapshot do amazon-sagemaker-examples e da doc do SDK v3.
+Para regenerar o corpus (precisa de internet; as fontes `web` exigem acesso aos sites da AWS):
+
+    uv run python knowledge/scripts/build_corpus.py
+
+O resultado vai para `src/iu_ai_engineer/knowledge/` (`corpus.jsonl` e `corpus_manifest.json`) e
+sai junto com o pacote. Para uma técnica nova (docs/roadmap-tecnicas.md), acrescente fontes com
+uma etiqueta nova e regenere.

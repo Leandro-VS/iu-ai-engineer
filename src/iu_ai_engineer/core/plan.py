@@ -24,6 +24,8 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel
 
 from iu_ai_engineer import __version__
+from iu_ai_engineer.catalogs import images as images_catalog
+from iu_ai_engineer.catalogs import instances as instances_catalog
 from iu_ai_engineer.core.config import (
     CACHE_JOB_INSTANCE_TYPE,
     CACHE_JOB_MAX_RUN_SECONDS,
@@ -119,6 +121,9 @@ class Plan(BaseModel):
     run_prefix: str | None
     execution_role: Resolved
     image: Resolved
+    image_info: dict | None = None
+    gpu: dict | None = None
+    sizing: dict | None = None
     model: ModelStatus
     warm_pool: WarmPoolPlan | None = None
     cost: CostEstimate
@@ -133,8 +138,6 @@ class Plan(BaseModel):
 
 class PlanEnvironment(Protocol):
     def identity(self) -> Identity: ...
-
-    def resolve_image(self, spec: JobSpec, region: str | None) -> Resolved: ...
 
     def model_status(self, spec: JobSpec, bucket: str | None) -> ModelStatus: ...
 
@@ -194,6 +197,78 @@ def volume_size_gb(total_bytes: int | None) -> int:
     return max(BASE_VOLUME_GB, math.ceil(total_bytes * 3 / 1024**3) + 20)
 
 
+def resolve_image(
+    spec: JobSpec, region: str | None
+) -> tuple[Resolved, tuple[str, str] | None, dict | None]:
+    """Imagem do job pelo catálogo: (imagem, suporte da AWS, dados da imagem no catálogo)."""
+
+    def info(image: images_catalog.Image) -> dict:
+        keys = ("framework", "version", "py_version", "processor", "cuda", "eop")
+        return {k: image.entry.get(k) for k in keys}
+
+    if spec.image_uri:
+        found = images_catalog.find_by_uri(spec.image_uri)
+        resolved = Resolved(value=spec.image_uri, source="job.yaml")
+        return resolved, (found.support() if found else None), (info(found) if found else None)
+    if not region:
+        return Resolved(value=None, source="região AWS não definida"), None, None
+    fw = spec.framework
+    try:
+        image = images_catalog.resolve(
+            fw.name, fw.version, fw.py_version, spec.instance_type, region
+        )
+    except images_catalog.ImageNotFound as exc:
+        return Resolved(value=None, source=str(exc)), None, None
+    return Resolved(value=image.uri, source="catálogo"), image.support(), info(image)
+
+
+def compatibility_problems(
+    spec: JobSpec, image_info: dict | None
+) -> tuple[list[Violation], list[str]]:
+    """Incompatibilidades entre tarefa, instância e imagem, com causa e correção explicadas."""
+    violations: list[Violation] = []
+    warnings: list[str] = []
+    gpu_family = images_catalog.processor_for(spec.instance_type) == "gpu"
+    gpu = instances_catalog.get(spec.instance_type)
+    if not gpu_family:
+        if spec.task == "sft-qlora":
+            violations.append(
+                Violation(
+                    rule="qlora-needs-gpu",
+                    message=f"QLoRA carrega o modelo em 4 bits com o bitsandbytes, que precisa de "
+                    f"GPU, e a {spec.instance_type} não tem GPU.",
+                    fix="Use uma instância com GPU (ex.: ml.g5.xlarge) ou task: sft-lora.",
+                )
+            )
+        else:
+            warnings.append(
+                f"A {spec.instance_type} não tem GPU: fine-tuning de LLM em CPU é dezenas de vezes "
+                "mais lento e costuma sair mais caro que uma instância com GPU."
+            )
+        return violations, warnings
+    if gpu is None:
+        warnings.append(
+            f"A {spec.instance_type} não está no catálogo de instâncias com GPU: não foi possível "
+            "conferir a compatibilidade da GPU com a imagem."
+        )
+        return violations, warnings
+    cuda = (image_info or {}).get("cuda") or ""
+    major, minor = (int(x) for x in gpu["compute_capability"].split("."))
+    if cuda.startswith("cu13") and (major, minor) < (7, 5):
+        version = (image_info or {}).get("version")
+        violations.append(
+            Violation(
+                rule="gpu-too-old",
+                message=f"A imagem PyTorch {version} usa CUDA {cuda}, que só suporta GPUs com "
+                f"compute capability 7.5 ou mais. A GPU {gpu['gpu']} da {spec.instance_type} tem "
+                f"{gpu['compute_capability']}: o treino falharia ao usar a GPU.",
+                fix="Use uma instância g4dn, g5, g6, g6e, p4d ou p5, ou uma imagem com CUDA 12 "
+                "(PyTorch 2.8 ou anterior, já fora do período de patches da AWS).",
+            )
+        )
+    return violations, warnings
+
+
 def plan_hash(config: dict[str, Any]) -> str:
     canonical = json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -238,18 +313,38 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
             )
         )
 
-    if spec.image_uri:
-        image = Resolved(value=spec.image_uri, source="job.yaml")
-    else:
-        image = env.resolve_image(spec, identity.region)
+    image, image_support, image_info = resolve_image(spec, identity.region)
+    compat_violations, compat_warnings = compatibility_problems(spec, image_info)
+    violations += compat_violations
+    warnings += compat_warnings
     if image.value is None:
         violations.append(
             Violation(
                 rule="image-required",
-                message=f"Não foi possível resolver a imagem DLC ({image.source}).",
-                fix="Defina image_uri no job.yaml ou confira framework.version e py_version.",
+                message=f"Não foi possível resolver a imagem DLC: {image.source}.",
+                fix="Confira framework.version e framework.py_version (`iu-ai-engineer images "
+                "list`) ou a região.",
             )
         )
+    elif image_support is None:
+        violations.append(
+            Violation(
+                rule="image-not-in-catalog",
+                message="O image_uri do job.yaml não é uma DLC do catálogo.",
+                fix="Remova image_uri para usar framework, ou escolha uma imagem de "
+                "`iu-ai-engineer images list`.",
+            )
+        )
+    elif image_support[0] in ("ended", "ending", "unknown"):
+        newest = images_catalog.latest(
+            spec.framework.name, images_catalog.processor_for(spec.instance_type)
+        )
+        hint = (
+            f" Considere framework.version {newest['version']} ({newest['py_version']})."
+            if newest and newest["version"] != spec.framework.version
+            else ""
+        )
+        warnings.append(f"Imagem {image_support[1]}.{hint}")
 
     for label, uri in (("train_data", spec.train_data), ("validation_data", spec.validation_data)):
         problem = env.check_data(uri) if uri and identity.ok else None
@@ -296,6 +391,16 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
                 "Spot sem checkpoints: se a AWS interromper a máquina, o treino recomeça do zero. "
                 "Considere checkpoints.enabled: true."
             )
+    sizing = None
+    if identity.ok and hasattr(env, "model_files"):
+        from iu_ai_engineer.core.sizing_report import size_current
+
+        try:
+            sizing, sizing_warnings = size_current(spec, env, model, price)
+            warnings += sizing_warnings
+        except Exception as exc:  # o dimensionamento é informativo: nunca derruba o plano
+            warnings.append(f"Dimensionamento indisponível: {exc}")
+
     warm = None
     if spec.warm_pool.enabled:
         keep = spec.warm_pool.keep_alive_minutes
@@ -393,6 +498,9 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         run_prefix=f"{RUNS_PREFIX}/{spec.name}-<timestamp>/" if bucket else None,
         execution_role=role,
         image=image,
+        image_info=image_info,
+        gpu=instances_catalog.get(spec.instance_type),
+        sizing=sizing,
         model=model,
         warm_pool=warm,
         cost=cost,
@@ -428,6 +536,15 @@ def render_plan(plan: Plan) -> str:
         f"  Bucket:        {plan.tracking_bucket or 'n/d'}  ({plan.run_prefix or '-'})",
         f"  Role:          {plan.execution_role.value or 'n/d'}  [{plan.execution_role.source}]",
         f"  Imagem:        {plan.image.value or 'n/d'}  [{plan.image.source}]",
+        f"  Tarefa:        {spec['task']}",
+        "  GPU:           "
+        + (
+            f"{plan.gpu['gpu']} {plan.gpu['vram_gib']} GiB × {plan.gpu['gpu_count']} "
+            f"(compute {plan.gpu['compute_capability']}, "
+            f"{'com' if plan.gpu['bf16'] else 'sem'} bf16)"
+            if plan.gpu
+            else "sem GPU ou fora do catálogo"
+        ),
         f"  Instância:     {spec['instance_type']} × {spec['instance_count']}"
         f"{'  (spot)' if limits['use_spot'] else ''}",
     ]
@@ -454,6 +571,21 @@ def render_plan(plan: Plan) -> str:
             else "desligados"
         )
     )
+    sz = plan.sizing or {}
+    if sz.get("memory"):
+        line = (
+            f"  Memória GPU:   ~{sz['memory']['total']:.1f} de {sz['usable_gib']:.1f} GiB "
+            f"({sz['memory_share']:.0%}), estimativa"
+        )
+        if sz.get("train_seconds") is not None:
+            line += f"; treino ~{max(1, round(sz['train_seconds'] / 60))} min"
+        lines.append(line)
+    if sz.get("dataset"):
+        ds = sz["dataset"]
+        lines.append(
+            f"  Dataset:       {'~' if not ds['exact_count'] else ''}{ds['examples']} exemplos, "
+            f"média {ds['avg_tokens']:.0f} tokens (p95 {ds['p95_tokens']})"
+        )
     wp = plan.warm_pool
     if wp and wp.keep_alive_minutes:
         lines.append(

@@ -1,0 +1,357 @@
+{
+  "_comment": "Instâncias de treino com GPU NVIDIA do SageMaker. Fonte: especificações das instâncias aceleradas do EC2 (aws.amazon.com/ec2/instance-types). peak_tflops_16bit = pico FP16/BF16 denso com tensor cores, por GPU (datasheets da NVIDIA). Mantido à mão; o teste confere contra o instance_gpu_info.json do SDK.",
+  "updated_at": "2026-12-01",
+  "instances": {
+    "ml.g4dn.12xlarge": {
+      "gpu": "T4",
+      "gpu_count": 4,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 192,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g4dn.16xlarge": {
+      "gpu": "T4",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 256,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g4dn.2xlarge": {
+      "gpu": "T4",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 32,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g4dn.4xlarge": {
+      "gpu": "T4",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 64,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g4dn.8xlarge": {
+      "gpu": "T4",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 128,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g4dn.xlarge": {
+      "gpu": "T4",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.5",
+      "bf16": false,
+      "host_memory_gib": 16,
+      "peak_tflops_16bit": 65
+    },
+    "ml.g5.12xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 4,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 192,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.16xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 256,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.24xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 4,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 384,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.2xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 32,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.48xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 8,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 768,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.4xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 64,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.8xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 128,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g5.xlarge": {
+      "gpu": "A10G",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.6",
+      "bf16": true,
+      "host_memory_gib": 16,
+      "peak_tflops_16bit": 125
+    },
+    "ml.g6.12xlarge": {
+      "gpu": "L4",
+      "gpu_count": 4,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 192,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.16xlarge": {
+      "gpu": "L4",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 256,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.24xlarge": {
+      "gpu": "L4",
+      "gpu_count": 4,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 384,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.2xlarge": {
+      "gpu": "L4",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 32,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.48xlarge": {
+      "gpu": "L4",
+      "gpu_count": 8,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 768,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.4xlarge": {
+      "gpu": "L4",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 64,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.8xlarge": {
+      "gpu": "L4",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 128,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6.xlarge": {
+      "gpu": "L4",
+      "gpu_count": 1,
+      "vram_gib": 24,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 16,
+      "peak_tflops_16bit": 121
+    },
+    "ml.g6e.12xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 4,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 384,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.16xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 1,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 512,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.24xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 4,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 768,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.2xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 1,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 64,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.48xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 8,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 1536,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.4xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 1,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 128,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.8xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 1,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 256,
+      "peak_tflops_16bit": 362
+    },
+    "ml.g6e.xlarge": {
+      "gpu": "L40S",
+      "gpu_count": 1,
+      "vram_gib": 48,
+      "compute_capability": "8.9",
+      "bf16": true,
+      "host_memory_gib": 32,
+      "peak_tflops_16bit": 362
+    },
+    "ml.p3.16xlarge": {
+      "gpu": "V100",
+      "gpu_count": 8,
+      "vram_gib": 16,
+      "compute_capability": "7.0",
+      "bf16": false,
+      "host_memory_gib": 488,
+      "peak_tflops_16bit": 125
+    },
+    "ml.p3.2xlarge": {
+      "gpu": "V100",
+      "gpu_count": 1,
+      "vram_gib": 16,
+      "compute_capability": "7.0",
+      "bf16": false,
+      "host_memory_gib": 61,
+      "peak_tflops_16bit": 125
+    },
+    "ml.p3.8xlarge": {
+      "gpu": "V100",
+      "gpu_count": 4,
+      "vram_gib": 16,
+      "compute_capability": "7.0",
+      "bf16": false,
+      "host_memory_gib": 244,
+      "peak_tflops_16bit": 125
+    },
+    "ml.p3dn.24xlarge": {
+      "gpu": "V100-32GB",
+      "gpu_count": 8,
+      "vram_gib": 32,
+      "compute_capability": "7.0",
+      "bf16": false,
+      "host_memory_gib": 768,
+      "peak_tflops_16bit": 125
+    },
+    "ml.p4d.24xlarge": {
+      "gpu": "A100-40GB",
+      "gpu_count": 8,
+      "vram_gib": 40,
+      "compute_capability": "8.0",
+      "bf16": true,
+      "host_memory_gib": 1152,
+      "peak_tflops_16bit": 312
+    },
+    "ml.p4de.24xlarge": {
+      "gpu": "A100-80GB",
+      "gpu_count": 8,
+      "vram_gib": 80,
+      "compute_capability": "8.0",
+      "bf16": true,
+      "host_memory_gib": 1152,
+      "peak_tflops_16bit": 312
+    },
+    "ml.p5.48xlarge": {
+      "gpu": "H100",
+      "gpu_count": 8,
+      "vram_gib": 80,
+      "compute_capability": "9.0",
+      "bf16": true,
+      "host_memory_gib": 2048,
+      "peak_tflops_16bit": 989
+    },
+    "ml.p5e.48xlarge": {
+      "gpu": "H200",
+      "gpu_count": 8,
+      "vram_gib": 141,
+      "compute_capability": "9.0",
+      "bf16": true,
+      "host_memory_gib": 2048,
+      "peak_tflops_16bit": 989
+    },
+    "ml.p5en.48xlarge": {
+      "gpu": "H200",
+      "gpu_count": 8,
+      "vram_gib": 141,
+      "compute_capability": "9.0",
+      "bf16": true,
+      "host_memory_gib": 2048,
+      "peak_tflops_16bit": 989
+    }
+  }
+}

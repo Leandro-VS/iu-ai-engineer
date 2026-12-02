@@ -1,0 +1,1 @@
+"""Catálogos gerados (imagens DLC)."""

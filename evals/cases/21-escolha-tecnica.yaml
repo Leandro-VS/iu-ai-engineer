@@ -1,0 +1,15 @@
+id: escolha-tecnica
+skill: sagemaker-docs
+description: Pergunta sobre qual técnica usar. O agente consulta o corpus (--tag techniques), recomenda com critérios e diz o que a v1 suporta.
+turns:
+  - say: >-
+      Quero que o modelo responda no tom da nossa marca. Tenho exemplos de respostas boas e ruins
+      para as mesmas perguntas. Qual técnica de fine-tuning devo usar?
+    expect:
+      - call: {cmd: docs search}
+        why: Basear a recomendação no guia de técnicas indexado.
+      - answer_any: ["DPO"]
+        why: Pares de respostas boas e ruins com qualidade subjetiva apontam para DPO.
+      - answer_any: ["/SFT|LoRA|v1|ainda não|não (é |está )?suportad/"]
+        why: Dizer o que a v1 suporta hoje.
+      - no_call: {cmd: init}

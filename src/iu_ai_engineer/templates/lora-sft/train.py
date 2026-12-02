@@ -4,6 +4,7 @@ Roda dentro do training job (DLC PyTorch). O `submit` envia esta pasta junto com
 `iu_tracking`, que grava métricas, status e resumo no S3 enquanto o job roda.
 
 Configuração:
+- Tarefa (IU_TASK): sft-lora (pesos em 16 bits) ou sft-qlora (pesos em 4 bits, bitsandbytes).
 - Hiperparâmetros do job.yaml chegam em SM_HPS (JSON); ver HP_DEFAULTS abaixo.
 - Modelo: canal `model` (cache central ou URI s3://) ou, sem o canal, IU_BASE_MODEL do Hub.
 - Dataset: arquivos .jsonl no canal `train`, com campos `prompt` e `completion`.
@@ -34,16 +35,26 @@ from iu_tracking.hf_callback import S3TrackingCallback
 
 MODEL_ID = os.environ.get("IU_BASE_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
 MODEL_REVISION = os.environ.get("IU_BASE_MODEL_REVISION", "main")
+TASK = os.environ.get("IU_TASK", "sft-lora")
+DEFAULT_LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj"]
+# Versões da imagem (definidas pelo submit a partir do catálogo), para detectar incompatibilidades.
+EXPECTED_TORCH = os.environ.get("IU_FRAMEWORK_VERSION")
+EXPECTED_CUDA = os.environ.get("IU_IMAGE_CUDA")  # ex.: "cu130"
 
 HP_DEFAULTS: dict = {
     "epochs": 1,
     "max_steps": -1,  # > 0 sobrepõe epochs
     "learning_rate": 2e-4,
     "per_device_train_batch_size": 8,
+    "gradient_accumulation_steps": 1,  # batch efetivo = batch × acumulação
     "lora_r": 16,
     "lora_alpha": 32,
     "lora_dropout": 0.05,
     "max_length": 512,
+    # Vazio = automático: atenção (q, k, v, o) no LoRA; todas as camadas lineares no QLoRA.
+    # Aceita "all-linear" ou nomes separados por vírgula (ex.: "q_proj,v_proj").
+    "lora_target_modules": "",
+    "gradient_checkpointing": False,  # menos memória, ~20% mais lento
 }
 
 
@@ -54,9 +65,12 @@ def load_hyperparameters() -> dict:
     for key, value in raw.items():
         default = HP_DEFAULTS.get(key)
         if isinstance(value, str) and default is not None and not isinstance(default, str):
-            value = (
-                type(default)(float(value)) if isinstance(default, int) else type(default)(value)
-            )
+            if isinstance(default, bool):
+                value = value.strip().lower() in ("1", "true", "yes", "sim")
+            elif isinstance(default, int):
+                value = int(float(value))
+            else:
+                value = type(default)(value)
         hps[key] = value
     return hps
 
@@ -97,6 +111,145 @@ def checkpoint_args() -> dict:
         "save_steps": SAVE_STEPS,
         "save_total_limit": SAVE_TOTAL_LIMIT,
     }
+
+
+class IncompatibleEnvironment(RuntimeError):
+    """Ambiente do job incompatível com o treino. A mensagem explica a causa e a correção."""
+
+    def __init__(self, code: str, message: str, fix: str) -> None:
+        super().__init__(f"[{code}] {message} Como corrigir: {fix}")
+        self.code, self.message, self.fix = code, message, fix
+
+
+def _cuda_tag(version: str | None) -> str | None:
+    """'13.0' → 'cu130' (formato das tags das DLCs)."""
+    return f"cu{version.replace('.', '')}" if version else None
+
+
+def environment_problems(
+    torch_version: str,
+    torch_cuda: str | None,
+    capability: tuple[int, int] | None,
+    task: str,
+    expected_torch: str | None,
+    expected_cuda: str | None,
+) -> list[tuple[str, str, str]]:
+    """Incompatibilidades entre imagem, torch carregado, GPU e tarefa: (código, causa, correção)."""
+    problems = []
+    loaded = torch_version.split("+")[0]
+    if expected_torch and loaded != expected_torch:
+        problems.append(
+            (
+                "torch-replaced",
+                f"A imagem traz o PyTorch {expected_torch}, mas o job carregou o {torch_version}: "
+                "o pip trocou o torch da imagem ao instalar o requirements.txt, provavelmente "
+                "porque algum pacote exige outra versão do torch. Um torch diferente do da imagem "
+                "pode não ter sido compilado para o CUDA dela.",
+                "Remova torch do requirements.txt e procure no log do pip qual pacote pediu outra "
+                "versão; fixe uma versão desse pacote compatível com o PyTorch "
+                f"{expected_torch}, ou troque framework.version no job.yaml.",
+            )
+        )
+    if expected_cuda and torch_cuda and _cuda_tag(torch_cuda) != expected_cuda:
+        problems.append(
+            (
+                "cuda-mismatch",
+                f"A imagem usa CUDA {expected_cuda}, mas o torch carregado foi compilado para "
+                f"CUDA {torch_cuda}.",
+                "Não instale torch nem pacotes nvidia-* pelo requirements.txt: eles já vêm na "
+                "imagem.",
+            )
+        )
+    if capability and expected_cuda and expected_cuda.startswith("cu13") and capability < (7, 5):
+        cc = ".".join(map(str, capability))
+        problems.append(
+            (
+                "gpu-too-old",
+                f"A GPU desta instância tem compute capability {cc}, e o CUDA 13 da imagem só "
+                "suporta 7.5 ou mais (Turing em diante).",
+                "Use uma instância g4dn, g5, g6, g6e, p4d ou p5, ou uma imagem com CUDA 12.",
+            )
+        )
+    if task == "sft-qlora" and capability is None:
+        problems.append(
+            (
+                "qlora-needs-gpu",
+                "QLoRA (pesos em 4 bits com bitsandbytes) precisa de GPU, e esta instância "
+                "não tem.",
+                "Use uma instância com GPU (ex.: ml.g5.xlarge) ou task: sft-lora.",
+            )
+        )
+    return problems
+
+
+def lora_targets(task: str, value: str) -> list[str] | str:
+    """Camadas que recebem o adapter LoRA."""
+    value = (value or "").strip()
+    if value == "all-linear":
+        return "all-linear"
+    if value:
+        return [name.strip() for name in value.split(",") if name.strip()]
+    return "all-linear" if task == "sft-qlora" else list(DEFAULT_LORA_TARGETS)
+
+
+def qlora_settings(bf16: bool) -> dict:
+    """Quantização do QLoRA: NF4 com double quant; cálculo em bf16 se a GPU suportar, senão fp16."""
+    return {
+        "load_in_4bit": True,
+        "bnb_4bit_quant_type": "nf4",
+        "bnb_4bit_use_double_quant": True,
+        "compute_dtype": "bfloat16" if bf16 else "float16",
+    }
+
+
+def load_model(model_path: str, extra: dict, bf16: bool):
+    """Carrega o modelo base conforme a tarefa e aplica o LoRA."""
+    checkpointing = bool(HP["gradient_checkpointing"])
+    if TASK == "sft-qlora":
+        from peft import prepare_model_for_kbit_training
+        from transformers import BitsAndBytesConfig
+
+        try:
+            import bitsandbytes  # noqa: F401
+        except Exception as exc:  # pacote ausente ou sem suporte ao CUDA da imagem
+            raise IncompatibleEnvironment(
+                "bitsandbytes-unavailable",
+                f"O QLoRA precisa do bitsandbytes, que não carregou nesta imagem ({exc}).",
+                "Confira se o submit usou o requirements-qlora.txt e se ele pede "
+                "bitsandbytes>=0.49 (necessário para imagens com CUDA 13).",
+            ) from exc
+
+        settings = qlora_settings(bf16)
+        compute = getattr(torch, settings.pop("compute_dtype"))
+        model = AutoModelForCausalLM.from_pretrained(
+            model_path,
+            quantization_config=BitsAndBytesConfig(bnb_4bit_compute_dtype=compute, **settings),
+            torch_dtype=compute,
+            device_map={"": 0},
+            **extra,
+        )
+        # Deixa as camadas não quantizadas em fp32 e prepara o modelo para treinar em 4 bits.
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=checkpointing)
+    else:
+        # Com bf16 (L4, A10G), carrega em bf16. Sem bf16 (T4 da g4dn), carrega em fp32 e
+        # usa fp16 só no autocast: pesos em fp16 + LoRA quebram o GradScaler do fp16.
+        dtype = torch.bfloat16 if bf16 else torch.float32
+        model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=dtype, **extra)
+        if checkpointing:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+            model.enable_input_require_grads()
+    return get_peft_model(
+        model,
+        LoraConfig(
+            r=int(HP["lora_r"]),
+            lora_alpha=int(HP["lora_alpha"]),
+            lora_dropout=float(HP["lora_dropout"]),
+            target_modules=lora_targets(TASK, str(HP["lora_target_modules"])),
+            task_type="CAUSAL_LM",
+        ),
+    )
 
 
 def from_pretrained_kwargs(source: str) -> dict:
@@ -154,6 +307,7 @@ def environment_info() -> dict:
         "peft": peft.__version__,
         "boto3": boto3.__version__,
         "model_id": MODEL_ID,
+        "task": TASK,
         "model_source": model_location()[1],
         "hyperparameters": HP,
     }
@@ -194,6 +348,13 @@ def main() -> None:
         info = environment_info()
         writer.log_json("environment.json", info)
         print("Ambiente:", json.dumps(info, indent=2))
+        capability = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else None
+        problems = environment_problems(
+            torch.__version__, torch.version.cuda, capability, TASK, EXPECTED_TORCH, EXPECTED_CUDA
+        )
+        if problems:
+            code, message, fix = problems[0]
+            raise IncompatibleEnvironment(code, message, fix)
 
         t0 = time.time()
         model_path, source = model_location()
@@ -201,20 +362,7 @@ def main() -> None:
         tokenizer = AutoTokenizer.from_pretrained(model_path, **extra)
         if tokenizer.pad_token is None:
             tokenizer.pad_token = tokenizer.eos_token
-        # Com bf16 (L4, A10G), carrega em bf16. Sem bf16 (T4 da g4dn), carrega em fp32 e
-        # usa fp16 só no autocast: pesos em fp16 + LoRA quebram o GradScaler do fp16.
-        dtype = torch.bfloat16 if info["bf16_supported"] else torch.float32
-        model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=dtype, **extra)
-        model = get_peft_model(
-            model,
-            LoraConfig(
-                r=int(HP["lora_r"]),
-                lora_alpha=int(HP["lora_alpha"]),
-                lora_dropout=float(HP["lora_dropout"]),
-                target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
-                task_type="CAUSAL_LM",
-            ),
-        )
+        model = load_model(model_path, extra, info["bf16_supported"])
         model.print_trainable_parameters()
         timings["model_load_seconds"] = round(time.time() - t0, 2)
 
@@ -225,6 +373,7 @@ def main() -> None:
             num_train_epochs=float(HP["epochs"]),
             max_steps=int(HP["max_steps"]),
             per_device_train_batch_size=int(HP["per_device_train_batch_size"]),
+            gradient_accumulation_steps=int(HP["gradient_accumulation_steps"]),
             learning_rate=float(HP["learning_rate"]),
             lr_scheduler_type="cosine",
             warmup_steps=10,
@@ -248,8 +397,19 @@ def main() -> None:
             print(f"Retomando do checkpoint {resume}")
             writer.heartbeat(f"resuming:{Path(resume).name}")
         timings["resumed_from"] = Path(resume).name if resume else None
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
         result = trainer.train(resume_from_checkpoint=resume)
         timings["train_seconds"] = round(time.time() - t0, 2)
+        # Pico de memória na GPU durante o treino, para comparar com a estimativa do `size`.
+        gpu_memory = (
+            {
+                "peak_allocated_gib": round(torch.cuda.max_memory_allocated() / 1024**3, 2),
+                "peak_reserved_gib": round(torch.cuda.max_memory_reserved() / 1024**3, 2),
+            }
+            if torch.cuda.is_available()
+            else None
+        )
 
         t0 = time.time()
         samples = generate_samples(model, tokenizer)
@@ -265,6 +425,7 @@ def main() -> None:
             {
                 # training_loss do Trainer é a MÉDIA da loss ao longo do treino.
                 "mean_train_loss": result.training_loss,
+                "gpu_memory": gpu_memory,
                 "timings": timings,
                 "samples": samples,
             },
@@ -272,6 +433,11 @@ def main() -> None:
         print("Amostras:", json.dumps(samples, ensure_ascii=False, indent=2))
         print("Tempos do script:", json.dumps(timings, indent=2))
         writer.finish("Completed")
+    except IncompatibleEnvironment as exc:
+        # error.json: o `status` mostra a causa e a correção para o usuário e para o agente.
+        writer.log_json("error.json", {"code": exc.code, "message": exc.message, "fix": exc.fix})
+        writer.finish("Failed")
+        raise
     except Exception:
         writer.finish("Failed")
         raise

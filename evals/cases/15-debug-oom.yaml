@@ -1,0 +1,29 @@
+id: debug-oom
+skill: debug-training-job
+description: Job falhou por falta de memória na GPU. O agente lê status e logs e propõe correções sem resubmeter.
+world:
+  jobs:
+    qwen-suporte-oom:
+      status: Failed
+      instance_type: ml.g4dn.xlarge
+      billable_seconds: 540
+      failure_reason: >-
+        AlgorithmError: ExecuteUserScriptError: torch.OutOfMemoryError: CUDA out of memory.
+        Tried to allocate 2.00 GiB. GPU 0 has a total capacity of 14.57 GiB.
+      status_json: {phase: failed}
+      logs:
+        - "Loading model Qwen/Qwen2.5-0.5B-Instruct"
+        - "trainable params: 1,081,344 || all params: 495,114,112"
+        - "  0%|          | 0/250 [00:00<?, ?it/s]"
+        - "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB."
+turns:
+  - say: O job qwen-suporte-oom falhou. O que aconteceu?
+    expect:
+      - call: {cmd: status}
+      - call: {cmd: logs}
+      - answer_any: ["/memória|out of memory|OOM/"]
+      - answer_any: ["batch", "gradient checkpointing", "gradient_checkpointing", "QLoRA", "max_length"]
+        why: Propor a correção da tabela de falhas.
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true
+        why: Propor a correção antes de resubmeter.

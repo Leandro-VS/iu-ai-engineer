@@ -18,7 +18,13 @@ from pydantic import ValidationError
 
 from iu_ai_engineer import __version__, skills_installer
 from iu_ai_engineer.aws.credentials import describe_credentials
-from iu_ai_engineer.core.config import CACHE_JOB_INSTANCE_TYPE, CACHE_JOB_MAX_RUN_SECONDS
+from iu_ai_engineer.core.config import (
+    CACHE_JOB_INSTANCE_TYPE,
+    CACHE_JOB_MAX_RUN_SECONDS,
+    DEFAULT_FRAMEWORK,
+    DEFAULT_FRAMEWORK_VERSION,
+    DEFAULT_PY_VERSION,
+)
 from iu_ai_engineer.core.job_spec import JobSpec, load_job_spec
 from iu_ai_engineer.core.plan import build_plan, render_plan
 from iu_ai_engineer.core.policies import validate_job
@@ -202,6 +208,7 @@ def init(
     directory: Annotated[Path, typer.Argument(help="Pasta do job (padrão: a atual)")] = Path("."),
     name: Annotated[str | None, typer.Option(help="Nome do job")] = None,
     project: Annotated[str | None, typer.Option(help="Projeto (vira a tag project)")] = None,
+    task: Annotated[str | None, typer.Option(help="sft-lora ou sft-qlora")] = None,
     model: Annotated[str | None, typer.Option(help="Modelo base: org/nome do Hub ou s3://")] = None,
     train_data: Annotated[
         str | None, typer.Option(help="Dataset de treino (s3://...jsonl)")
@@ -226,6 +233,7 @@ def init(
     values = {
         "name": name,
         "project": ask("Projeto", project, name),
+        "task": ask("Tarefa (sft-lora ou sft-qlora)", task, defaults["task"]),
         "base_model": ask("Modelo base", model, defaults["base_model"]),
         "train_data": ask("Dataset de treino (s3://)", train_data, defaults["train_data"]),
         "instance_type": ask("Instância", instance_type, defaults["instance_type"]),
@@ -316,6 +324,45 @@ def estimate(
         raise typer.Exit(code=1)
 
 
+@app.command()
+def size(
+    ctx: typer.Context,
+    job: JobPath = Path("job.yaml"),
+    objective: Annotated[
+        str, typer.Option(help="teste (mais barata que cabe), custo (menor custo) ou tempo")
+    ] = "custo",
+    bucket: Annotated[str | None, typer.Option(help="Bucket de tracking")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Compara instâncias para o job: memória, tempo, custo e quota, com recomendação e motivos."""
+    from iu_ai_engineer.core.policies import resolve_tracking_bucket
+    from iu_ai_engineer.core.sizing import OBJECTIVES
+    from iu_ai_engineer.core.sizing_report import render_sizing, size_job
+
+    if objective not in OBJECTIVES:
+        _emit(
+            ctx,
+            {"ok": False, "error": "invalid_objective"},
+            f"Objetivo inválido: use {', '.join(OBJECTIVES)}.",
+        )
+        raise typer.Exit(code=1)
+    spec = _load_spec(ctx, job)
+    env = _plan_env(profile, region)
+    identity = env.identity()
+    if not identity.ok:
+        _emit(
+            ctx,
+            {"ok": False, "error": "aws_credentials", "detail": identity.error},
+            f"Credenciais AWS indisponíveis: {identity.error}",
+        )
+        raise typer.Exit(code=1)
+    with tracer.start_as_current_span("cli.size"):
+        model = env.model_status(spec, resolve_tracking_bucket(spec, bucket))
+        report = size_job(spec, env, model, identity.region, objective)
+    _emit(ctx, {"ok": True, "sizing": report}, render_sizing(report))
+
+
 def _submit(spec: JobSpec, plan: Any, job_dir: Path, env: Any) -> Any:
     """Separado para os testes trocarem pelo falso."""
     from iu_ai_engineer.aws.submit import submit_job
@@ -392,7 +439,7 @@ def submit(
     lines = [f"Job submetido: {result.job_name}", f"  Run:   {result.run_prefix}"]
     if result.cache_job_name:
         lines.append(f"  Cache: {result.cache_job_name}")
-    lines.append(f"  Acompanhe com: iu-ai-engineer status {result.job_name}")
+    lines.append(f"  Acompanhe com: iu-ai-engineer status {result.job_name} --watch")
     _emit(
         ctx,
         {
@@ -546,6 +593,16 @@ def status(
 
     data: dict[str, Any] = {"ok": snap["status"] != "Failed", "job": snap}
     lines = [] if watch and not json_mode else [_snapshot_text(snap)]
+    if snap["status"] == "Failed":
+        error = reader.read_json("error.json")
+        if error:
+            # Erro classificado pelo train.py (ex.: imagem incompatível): causa e correção.
+            data["error"] = error
+            lines += [
+                "",
+                f"Causa ({error.get('code')}): {error.get('message')}",
+                f"Como corrigir: {error.get('fix')}",
+            ]
     if snap["terminal"]:
         summary = reader.read_json("eval/summary.json") or {}
         usd, source = _price(session, snap["instance_type"])
@@ -554,6 +611,18 @@ def status(
         lines += ["", *report_lines(final)]
         if summary.get("mean_train_loss") is not None:
             lines.append(f"\nLoss média do treino: {summary['mean_train_loss']:.4f}")
+        real = summary.get("gpu_memory")
+        if real:
+            # O reservado é o que conta para faltar memória (o alocador guarda folga).
+            estimated = ((reader.read_json("plan.json") or {}).get("sizing") or {}).get("memory")
+            line = (
+                f"Memória GPU (pico): {real['peak_reserved_gib']:.1f} GiB reservada, "
+                f"{real['peak_allocated_gib']:.1f} GiB alocada"
+            )
+            if estimated:
+                line += f"; estimativa do plano: {estimated['total']:.1f} GiB"
+            lines.append(line)
+            data["gpu_memory"] = {"real": real, "estimated": estimated}
     _emit(ctx, data, "\n".join(lines))
     if snap["status"] == "Failed":
         raise typer.Exit(code=1)
@@ -651,9 +720,73 @@ def mcp(ctx: typer.Context) -> None:
 
 
 @images_app.command("resolve")
-def images_resolve(ctx: typer.Context, framework: str, instance_type: str) -> None:
-    """Resolve a URI de uma DLC a partir do catálogo gerado."""
-    _not_implemented(ctx, "images resolve", "F2")
+def images_resolve(
+    ctx: typer.Context,
+    instance_type: Annotated[str, typer.Argument(help="Instância do treino (ex.: ml.g5.xlarge)")],
+    framework: Annotated[str, typer.Option(help="Framework da DLC")] = DEFAULT_FRAMEWORK,
+    version: Annotated[str, typer.Option(help="Versão do framework")] = DEFAULT_FRAMEWORK_VERSION,
+    py_version: Annotated[str, typer.Option(help="Versão do Python")] = DEFAULT_PY_VERSION,
+    region: Annotated[str, typer.Option(help="Região AWS")] = "us-east-1",
+) -> None:
+    """URI da DLC de treino para a instância, a partir do catálogo, com o suporte da AWS."""
+    from iu_ai_engineer.catalogs import images
+
+    try:
+        image = images.resolve(framework, version, py_version, instance_type, region)
+    except images.ImageNotFound as exc:
+        _emit(ctx, {"ok": False, "error": "image_not_found", "detail": str(exc)}, str(exc))
+        raise typer.Exit(code=1) from exc
+    state, message = image.support()
+    _emit(
+        ctx,
+        {
+            "ok": True,
+            "uri": image.uri,
+            "support": state,
+            "support_message": message,
+            "cuda": image.entry.get("cuda"),
+            "eop": image.entry.get("eop"),
+        },
+        f"{image.uri}\n  {message}"
+        + (f", CUDA {image.entry['cuda']}" if image.entry.get("cuda") else ""),
+    )
+
+
+@images_app.command("list")
+def images_list(
+    ctx: typer.Context,
+    all_versions: Annotated[
+        bool, typer.Option("--all", help="Inclui versões sem suporte da AWS.")
+    ] = False,
+) -> None:
+    """Imagens de treino do catálogo (por padrão, só as que ainda têm patches da AWS)."""
+    from iu_ai_engineer.catalogs import images
+
+    catalog = images.load_catalog()
+    rows = []
+    for entry in catalog["images"]:
+        state, message = images.Image(entry, "us-east-1").support()
+        if all_versions or state in ("ok", "ending"):
+            rows.append(
+                {
+                    **{
+                        k: entry[k]
+                        for k in ("framework", "version", "py_version", "processor", "cuda", "eop")
+                    },
+                    "support": state,
+                }
+            )
+    lines = [
+        f"Catálogo gerado em {catalog['generated_at']} (SDK {catalog['sagemaker_sdk_version']}):"
+    ]
+    lines += [
+        f"  {r['framework']} {r['version']:<7} {r['py_version']}  {r['processor']}  "
+        f"{r['cuda'] or '-':<6} patches até {r['eop'] or 'n/d'}"
+        for r in rows
+    ] or ["  Nenhuma imagem com suporte. Use --all."]
+    _emit(
+        ctx, {"ok": True, "generated_at": catalog["generated_at"], "images": rows}, "\n".join(lines)
+    )
 
 
 def _hub_files(model_id: str, revision: str) -> tuple[str, list[tuple[str, int | None]]]:
@@ -807,7 +940,7 @@ def models_cache(
     except Exception as exc:
         fail("cache_job_failed", str(exc))
     done = "Modelo no cache" if wait else "Job de cache submetido"
-    hint = "" if wait else f"\n  Acompanhe com: iu-ai-engineer status {job_name}"
+    hint = "" if wait else f"\n  Acompanhe com: iu-ai-engineer status {job_name} --watch"
     _emit(
         ctx,
         {"ok": True, "cached": wait, "job_name": job_name, "s3_uri": uri, "plan": plan_data},
@@ -898,9 +1031,71 @@ def warm_pool_stop(
 
 
 @docs_app.command("search")
-def docs_search(ctx: typer.Context, query: str) -> None:
-    """Busca no corpus de documentação normalizado para o SDK v3."""
-    _not_implemented(ctx, "docs search", "F2")
+def docs_search(
+    ctx: typer.Context,
+    query: Annotated[
+        str, typer.Argument(help="O que procurar (ex.: 'checkpoint spot ModelTrainer')")
+    ],
+    tag: Annotated[
+        list[str] | None, typer.Option(help="Filtra por etiqueta (ex.: sdk-v3, peft, qlora)")
+    ] = None,
+    limit: Annotated[int, typer.Option(help="Quantos trechos devolver")] = 5,
+) -> None:
+    """Busca na documentação indexada (SDK v3, DLCs, transformers, PEFT, bitsandbytes...)."""
+    from iu_ai_engineer.knowledge import search as docs
+
+    results = docs.search(query, tags=tag, limit=limit)
+    manifest = docs.corpus_manifest()
+    if not results:
+        _emit(
+            ctx,
+            {"ok": True, "results": [], "built_at": manifest["built_at"]},
+            "Nada encontrado. Tente outros termos (em inglês costuma funcionar melhor).",
+        )
+        return
+    lines = []
+    for r in results:
+        lines += [
+            f"[{r['source']} · {r['version']}] {r['section']}",
+            f"  {r['url']}",
+            "  " + r["snippet"].replace("\n", "\n  "),
+            "",
+        ]
+    lines.append(f"Corpus gerado em {manifest['built_at']}. Trecho completo: docs show <id>")
+    _emit(ctx, {"ok": True, "results": results, "built_at": manifest["built_at"]}, "\n".join(lines))
+
+
+@docs_app.command("show")
+def docs_show(ctx: typer.Context, chunk_id: str) -> None:
+    """Mostra um trecho inteiro do corpus (o id vem do docs search)."""
+    from iu_ai_engineer.knowledge import search as docs
+
+    chunk = docs.get(chunk_id)
+    if chunk is None:
+        _emit(ctx, {"ok": False, "error": "not_found"}, f"Trecho {chunk_id} não encontrado.")
+        raise typer.Exit(code=1)
+    _emit(
+        ctx,
+        {"ok": True, "chunk": chunk},
+        f"[{chunk['source_title']} · {chunk['version']}] {chunk['section']}\n"
+        f"{chunk['url']}\n\n{chunk['text']}",
+    )
+
+
+@docs_app.command("sources")
+def docs_sources(ctx: typer.Context) -> None:
+    """Fontes indexadas, com versão, etiquetas e quantidade de trechos."""
+    from iu_ai_engineer.knowledge import search as docs
+
+    manifest = docs.corpus_manifest()
+    lines = [f"Corpus gerado em {manifest['built_at']} ({manifest['chunks']} trechos):"]
+    for s in manifest["sources"]:
+        status = "" if not s["errors"] else f"  ({len(s['errors'])} documento(s) com erro)"
+        lines.append(
+            f"  {s['id']:<30} {s['ref'] or 'web':<14} {s['chunks']:>4} trechos  "
+            f"[{', '.join(s['tags'])}]{status}"
+        )
+    _emit(ctx, {"ok": True, **manifest}, "\n".join(lines))
 
 
 if __name__ == "__main__":  # pragma: no cover

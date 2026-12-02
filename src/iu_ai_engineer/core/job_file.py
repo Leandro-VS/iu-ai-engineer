@@ -21,9 +21,9 @@ from ruamel.yaml.comments import CommentedMap
 from iu_ai_engineer.core.job_spec import JobSpec
 
 TEMPLATE = "lora-sft"
-TEMPLATE_FILES = ("job.yaml", "train.py", "requirements.txt")
+TEMPLATE_FILES = ("job.yaml", "train.py", "requirements.txt", "requirements-qlora.txt")
 # Campos que o `init` preenche: identificam o job e não contam como "mudança do template".
-INIT_FIELDS = ("name", "project", "base_model", "train_data", "instance_type")
+INIT_FIELDS = ("name", "project", "task", "base_model", "train_data", "instance_type")
 
 
 class JobFileError(Exception):

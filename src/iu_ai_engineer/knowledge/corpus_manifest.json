@@ -1,0 +1,281 @@
+{
+  "built_at": "2026-12-02T01:44:04+00:00",
+  "chunks": 864,
+  "sources": [
+    {
+      "id": "sdk-v3-docs",
+      "title": "SageMaker Python SDK v3 — documentação de treino",
+      "type": "github",
+      "ref": "v3.30.0",
+      "tags": [
+        "sagemaker",
+        "sdk-v3",
+        "training"
+      ],
+      "documents": 4,
+      "chunks": 84,
+      "errors": []
+    },
+    {
+      "id": "sdk-v3-source",
+      "title": "SageMaker Python SDK v3 — ModelTrainer e configs (código e docstrings)",
+      "type": "github",
+      "ref": "v3.30.0",
+      "tags": [
+        "sagemaker",
+        "sdk-v3",
+        "training",
+        "reference"
+      ],
+      "documents": 2,
+      "chunks": 76,
+      "errors": []
+    },
+    {
+      "id": "sdk-v3-examples",
+      "title": "SageMaker Python SDK v3 — exemplos de treino",
+      "type": "github",
+      "ref": "v3.30.0",
+      "tags": [
+        "sagemaker",
+        "sdk-v3",
+        "training",
+        "examples"
+      ],
+      "documents": 3,
+      "chunks": 31,
+      "errors": []
+    },
+    {
+      "id": "sdk-v3-distributed-examples",
+      "title": "SageMaker Python SDK v3 — exemplo de treino distribuído",
+      "type": "github",
+      "ref": "v3.30.0",
+      "tags": [
+        "sagemaker",
+        "sdk-v3",
+        "distributed",
+        "examples"
+      ],
+      "documents": 1,
+      "chunks": 11,
+      "errors": []
+    },
+    {
+      "id": "training-toolkit-env",
+      "title": "SageMaker Training Toolkit — variáveis de ambiente (SM_*)",
+      "type": "github",
+      "ref": "3190e977c60ea1d1c90f167c0459af80c8ab74fc",
+      "tags": [
+        "sagemaker",
+        "training",
+        "environment"
+      ],
+      "documents": 1,
+      "chunks": 19,
+      "errors": []
+    },
+    {
+      "id": "sagemaker-dev-guide",
+      "title": "Amazon SageMaker Developer Guide — treino",
+      "type": "web",
+      "ref": null,
+      "tags": [
+        "sagemaker",
+        "training"
+      ],
+      "documents": 9,
+      "chunks": 59,
+      "errors": []
+    },
+    {
+      "id": "dlc-support",
+      "title": "AWS Deep Learning Containers — política de suporte e imagens de treino PyTorch",
+      "type": "github",
+      "ref": "e45103b0f81c6efc41fa51893c9a799e42eeb1d0",
+      "tags": [
+        "images",
+        "dlc"
+      ],
+      "documents": 3,
+      "chunks": 6,
+      "errors": []
+    },
+    {
+      "id": "sagemaker-examples",
+      "title": "amazon-sagemaker-examples — guia para agentes e exemplos de treino",
+      "type": "github",
+      "ref": "3429cb1a55f5035993646a76c5749b71629e0f51",
+      "tags": [
+        "sagemaker",
+        "sdk-v3",
+        "training",
+        "examples"
+      ],
+      "documents": 3,
+      "chunks": 43,
+      "errors": []
+    },
+    {
+      "id": "transformers-docs",
+      "title": "Hugging Face Transformers — treino, memória e chat templates",
+      "type": "github",
+      "ref": "v4.57.6",
+      "tags": [
+        "sft",
+        "training",
+        "memory",
+        "transformers"
+      ],
+      "documents": 9,
+      "chunks": 102,
+      "errors": []
+    },
+    {
+      "id": "transformers-distributed-docs",
+      "title": "Hugging Face Transformers — várias GPUs (FSDP, DeepSpeed)",
+      "type": "github",
+      "ref": "v4.57.6",
+      "tags": [
+        "distributed",
+        "transformers"
+      ],
+      "documents": 3,
+      "chunks": 63,
+      "errors": []
+    },
+    {
+      "id": "peft-docs",
+      "title": "PEFT — LoRA, QLoRA e treino com pouca memória",
+      "type": "github",
+      "ref": "v0.22.0",
+      "tags": [
+        "sft",
+        "peft",
+        "lora",
+        "qlora",
+        "memory"
+      ],
+      "documents": 6,
+      "chunks": 149,
+      "errors": []
+    },
+    {
+      "id": "peft-sft-examples",
+      "title": "PEFT — exemplos de SFT com LoRA e QLoRA",
+      "type": "github",
+      "ref": "v0.22.0",
+      "tags": [
+        "sft",
+        "peft",
+        "lora",
+        "qlora",
+        "examples"
+      ],
+      "documents": 4,
+      "chunks": 25,
+      "errors": []
+    },
+    {
+      "id": "bitsandbytes-docs",
+      "title": "bitsandbytes — instalação, 4 bits e QLoRA",
+      "type": "github",
+      "ref": "0.50.2",
+      "tags": [
+        "qlora",
+        "quantization"
+      ],
+      "documents": 4,
+      "chunks": 36,
+      "errors": []
+    },
+    {
+      "id": "hub-docs",
+      "title": "huggingface_hub — download de modelos e tokens",
+      "type": "github",
+      "ref": "v0.36.2",
+      "tags": [
+        "hub",
+        "models"
+      ],
+      "documents": 2,
+      "chunks": 23,
+      "errors": []
+    },
+    {
+      "id": "aws-skill-training-jobs",
+      "title": "Skill aws-ai-ml da AWS — training jobs (SDK v3), configuração e troubleshooting",
+      "type": "github",
+      "ref": "d0d6ac7001e6979d03f1f87eec9631a66fa67ca5",
+      "tags": [
+        "aws-skills",
+        "sagemaker",
+        "sdk-v3",
+        "training",
+        "troubleshooting"
+      ],
+      "documents": 5,
+      "chunks": 31,
+      "errors": []
+    },
+    {
+      "id": "aws-skill-endpoints",
+      "title": "Skill aws-ai-ml da AWS — diagnóstico de endpoints (para a F4)",
+      "type": "github",
+      "ref": "d0d6ac7001e6979d03f1f87eec9631a66fa67ca5",
+      "tags": [
+        "aws-skills",
+        "sagemaker",
+        "endpoints",
+        "troubleshooting"
+      ],
+      "documents": 2,
+      "chunks": 12,
+      "errors": []
+    },
+    {
+      "id": "aws-skill-techniques",
+      "title": "Skill aws-ai-ml da AWS — escolha de técnica (SFT, DPO, RLVR, RLAIF)",
+      "type": "github",
+      "ref": "d0d6ac7001e6979d03f1f87eec9631a66fa67ca5",
+      "tags": [
+        "aws-skills",
+        "techniques",
+        "sft",
+        "dpo",
+        "rl"
+      ],
+      "documents": 2,
+      "chunks": 12,
+      "errors": []
+    },
+    {
+      "id": "aws-skill-boto3",
+      "title": "Skill aws-sdk-python-usage da AWS — boto3 (erros, retries, credenciais, paginação)",
+      "type": "github",
+      "ref": "d0d6ac7001e6979d03f1f87eec9631a66fa67ca5",
+      "tags": [
+        "aws-skills",
+        "boto3",
+        "errors"
+      ],
+      "documents": 7,
+      "chunks": 61,
+      "errors": []
+    },
+    {
+      "id": "aws-skill-sign-in",
+      "title": "Skill signing-in-to-aws da AWS — aws login, aws sso login e erros de credencial",
+      "type": "github",
+      "ref": "d0d6ac7001e6979d03f1f87eec9631a66fa67ca5",
+      "tags": [
+        "aws-skills",
+        "auth",
+        "credentials"
+      ],
+      "documents": 1,
+      "chunks": 21,
+      "errors": []
+    }
+  ]
+}
