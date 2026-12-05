@@ -1,6 +1,6 @@
 ---
 name: sagemaker-training
-description: Use para treino e fine-tuning de LLM (SFT com LoRA ou QLoRA) no SageMaker com o iu-ai-engineer - criar ou editar o job.yaml, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job, pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool.
+description: Use para treino e fine-tuning de LLM (SFT com LoRA ou QLoRA) no SageMaker com o iu-ai-engineer - criar ou editar o job.yaml, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job (no chat ou no navegador, pelo studio e pelos gráficos do MLflow), pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool.
 ---
 
 # Criar e submeter um fine-tuning no SageMaker
@@ -19,6 +19,37 @@ pede o plano ou o custo, o primeiro passo é rodar `iu-ai-engineer --json estima
   primeiro sem `--yes`, mostre o plano e só confirme com o ok do usuário.
 - Se o comando `iu-ai-engineer` não existir, ele se instala com `uv tool install iu-ai-engineer`
   (é um pacote Python, não npm).
+
+## Como explicar ao usuário
+
+Quem usa é um cientista de dados ou engenheiro de ML que pode não conhecer a AWS nem o
+SageMaker. Explique de forma didática e curta:
+
+- Em cada momento importante, diga em uma a três frases: **o que está acontecendo**, **por quê**,
+  **quanto tempo ou custo** (sempre com os números do CLI) e **o que vem depois** (ou se o
+  usuário precisa fazer algo).
+- Na primeira vez que usar um termo técnico (cache central, warm pool, spot, checkpoint, hash do
+  plano, QLoRA), explique em palavras simples. Não despeje o JSON nem jargão da AWS.
+- Exemplos do tom esperado:
+  - **Cache miss:** "O modelo X ainda não está guardado na conta AWS da empresa. Antes do treino,
+    vou baixá-lo do Hugging Face para o cache central (uma pasta no S3 que guarda modelos para
+    reaproveitar). Isso acontece só na primeira vez para este modelo e leva alguns minutos;
+    depois o treino começa sozinho e os próximos jobs com este modelo já começam direto."
+  - **Plano e ok:** "Antes de criar a máquina, mostro o plano: o que vai rodar, o custo por hora
+    e o máximo que pode custar. Nada é criado até você aprovar."
+  - **Pior caso de custo:** "É o teto: o job para sozinho se passar do tempo limite, então não
+    gasta mais que isso. O custo real costuma ser bem menor."
+  - **Primeiros minutos:** "O SageMaker está ligando a máquina e baixando a imagem e os dados; o
+    treino (e os primeiros passos e a loss) aparece depois de alguns minutos."
+  - **Spot:** "Máquina mais barata que a AWS pode interromper; com checkpoint, o treino continua
+    de onde parou."
+  - **Warm pool:** "A máquina fica ligada por X minutos depois do job para o próximo começar mais
+    rápido, mas ela é cobrada enquanto estiver ligada."
+  - **Dataset local:** "Vou enviar o seu arquivo para o bucket do projeto na AWS, porque o treino
+    roda lá e não na sua máquina. Cada versão do arquivo fica guardada separada."
+  - **Falha:** a causa em linguagem simples, o que ela significa para o usuário e a correção
+    sugerida, antes de qualquer detalhe técnico.
+- Seja breve: explique o essencial e ofereça detalhes se o usuário quiser.
 
 ## Documentação
 
@@ -67,7 +98,19 @@ indexada em vez de responder de memória. Nunca use APIs da v2 do SDK (`Estimato
    modelo antes (ex.: enquanto o usuário prepara o dataset): `iu-ai-engineer --json models
    cache <org/modelo>` mostra o plano; rode com `--yes` só com o ok do usuário.
 3. **Instância:** só as disponíveis na conta e na região default, com quota livre.
-4. **Dados:** dataset em `s3://`, no formato JSONL (chat ou instruction).
+4. **Dados:** JSONL (chat ou instruction), em `s3://` ou num **arquivo local** do usuário.
+   - Arquivo local: ponha o caminho direto no `job.yaml` (`train_data: data/train.jsonl`,
+     relativo à pasta do job, ou no `init --train-data`). O plano mostra para onde ele vai
+     (`s3://<bucket>/datasets/<projeto>/<hash>/...`) e o tamanho, e o submit envia depois do ok.
+     Avise o usuário que os dados vão para o bucket de tracking da empresa.
+   - **Nunca** envie dataset com `aws s3 cp` ou outro comando por conta própria: o caminho é o
+     `job.yaml` (ou o `iu-ai-engineer datasets upload`). O endereço com o hash do conteúdo é o
+     que garante qual dado treinou qual modelo e evita subir o mesmo arquivo duas vezes.
+   - Arquivo grande (mais de ~1 GB): o envio sai da máquina do usuário e passaria do tempo de um
+     comando seu. Peça que ele rode no terminal `iu-ai-engineer datasets upload <arquivo> --job
+     job.yaml` (o submit com `--json` responde `upload_required` com esse comando) e depois
+     siga com o submit, que encontra o envio e não sobe de novo.
+   - Mudou o conteúdo do arquivo? O hash do plano muda: mostre o plano de novo e peça o ok.
 5. **Custo:** limites default (duração máxima, teto de custo, spot com checkpoint). O usuário
    pode aprovar ou editar.
 
@@ -149,11 +192,53 @@ Avise o usuário da recomendação e do motivo, e só edite o `job.yaml` com o o
    Guarde o `hash` do plano aprovado.
 6. Com o ok do usuário: `iu-ai-engineer --json submit job.yaml --yes --plan-hash <hash>`.
    Se der `plan_hash_mismatch`, o job.yaml ou o ambiente mudou: mostre o novo plano e peça o ok
-   de novo. Em cache miss, o submit roda antes o job de cache e pode levar alguns minutos.
+   de novo. Em cache miss, veja abaixo.
+   **Cache miss (`"status": "cache_pending"`):** o modelo não está no cache central e o submit
+   iniciou o job de cache (CPU) em vez do treino. O treino ainda **não** foi enviado.
+   - Explique de forma didática (veja "Como explicar ao usuário"): o modelo ainda não está na
+     conta AWS, então primeiro ele é baixado do Hugging Face para o cache central e depois o
+     treino começa; isso só acontece na primeira vez para este modelo e costuma levar de alguns
+     minutos a ~15 min, conforme o tamanho; o job de cache já aparece no studio.
+   - Repita **o mesmo comando** (`submit ... --yes --plan-hash <hash>`) a cada ~1 min. Enquanto o
+     cache roda, ele responde `cache_pending` de novo (`cache_elapsed_seconds`), sem criar outro
+     job; dê uma atualização curta ao usuário. Quando o cache terminar, o mesmo comando envia o
+     treino (`"submitted": true`) e daí siga para o acompanhamento.
+   - Se vier `submit_failed` dizendo que o job de cache falhou, mostre a causa e só rode de novo
+     com `--retry-cache` depois do ok do usuário.
+   - O comando nunca fica esperando o cache: não use `sleep` longo nem tente esperar dentro de um
+     comando só.
 7. Para acompanhar: você usa `iu-ai-engineer --json status <job>` (fase, passo, métricas, custo
-   até agora; no fim, o relatório de tempo e custo). Sempre que mostrar o status de um job em
-   andamento, termine indicando ao usuário `iu-ai-engineer status <job> --watch` (painel ao vivo
-   no terminal). O studio entra na F3.
+   até agora; no fim, o relatório de tempo e custo) e conta o essencial no chat. Para o usuário
+   ver por conta própria, o caminho padrão é o studio (seção abaixo). O painel no terminal,
+   `iu-ai-engineer status <job> --watch`, é a opção para quem prefere o terminal.
+
+## Acompanhar no studio
+
+O studio é uma UI local no navegador (`http://127.0.0.1:7860`) com todos os runs, o detalhe ao
+vivo de cada um e os gráficos do MLflow. Ofereça o studio logo depois do submit e sempre que o
+usuário quiser ver o job, os gráficos ou os logs.
+
+1. `iu-ai-engineer --json studio --check --job <job>` (ou o campo `studio` do `status --json`):
+   - `running: true`: mande os links do resultado: `run_url` (aba Run do job) e `mlflow_url`
+     (gráficos do MLflow do job). Não explique onde clicar; o link já abre no lugar certo.
+   - `running: false`: peça ao usuário para rodar **no terminal dele** o `start_command` do
+     resultado (já vem com bucket e profile) e, quando abrir, use o `run_url`. Se
+     `bucket_known` for falso, inclua `--bucket <bucket de tracking>` no comando.
+2. **Nunca suba o studio você mesmo**, nem em segundo plano: ele é um servidor que fica rodando
+   até o usuário fechar e travaria ou morreria com a sua sessão.
+3. O que dizer ao usuário, em uma ou duas frases:
+   - aba **Run**: fase, passo, loss, custo até agora, linha do tempo das fases, memória da GPU
+     real × estimada, onde fica o modelo treinado e os logs do CloudWatch;
+   - botão **MLflow**, ao lado do nome do job: gráficos das métricas, hiperparâmetros,
+     comparação de runs e artefatos;
+   - **↻ Atualizar** força a leitura do job na hora.
+4. Atrasos esperados (avise se o usuário estranhar): as métricas chegam em degraus de ~10
+   passos, de 10 a 40 s depois de acontecerem; CPU e GPU vêm do CloudWatch com 1 a 2 min de
+   atraso. Nos primeiros minutos o job está provisionando e baixando: ainda não há passos.
+5. Problemas comuns:
+   - "Uso da instância: sem permissão": falta `cloudwatch:GetMetricData` na política do
+     usuário (guia de setup do projeto). O resto do studio funciona.
+   - Job que não aparece: o studio sincroniza a cada 15 s; o `run_url` sincroniza o job na hora.
 
 ## Exemplo de job.yaml
 

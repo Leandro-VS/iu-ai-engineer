@@ -69,7 +69,7 @@ def job(tmp_path: Path, monkeypatch) -> tuple[Path, list]:
     calls: list = []
     monkeypatch.setattr(cli, "_plan_env", lambda profile, region: FakeEnv())
 
-    def fake_submit(spec, plan, job_dir, env):
+    def fake_submit(spec, plan, job_dir, env, wait_cache=True, retry_cache=False):
         calls.append(plan.hash)
         return SubmitResult(
             job_name="qwen-lora-1",
@@ -124,3 +124,74 @@ def test_sdk_exposes_every_class_the_submit_uses():
     assert {"Session", "ModelTrainer", "InputData", "Channel", "CheckpointConfig", "Tag"} <= set(
         _sdk()
     )
+
+
+class FakeSageMaker:
+    def __init__(self, jobs):
+        self.jobs = jobs  # nome -> describe
+
+    def list_training_jobs(self, **kwargs):
+        names = sorted(self.jobs, key=lambda n: self.jobs[n]["CreationTime"], reverse=True)
+        return {"TrainingJobSummaries": [{"TrainingJobName": n} for n in names]}
+
+    def describe_training_job(self, TrainingJobName):
+        return self.jobs[TrainingJobName]
+
+
+def _cache_env(jobs):
+    from types import SimpleNamespace
+
+    sm = FakeSageMaker(jobs)
+    return SimpleNamespace(boto_session=SimpleNamespace(client=lambda name: sm))
+
+
+def _cache_job(name, status, hours_ago, model="Qwen/Q", commit="abc"):
+    from datetime import UTC, datetime, timedelta
+
+    return {
+        "TrainingJobName": name,
+        "TrainingJobStatus": status,
+        "CreationTime": datetime.now(UTC) - timedelta(hours=hours_ago),
+        "Environment": {"IU_MODEL_ID": model, "IU_MODEL_COMMIT": commit},
+        "FailureReason": "HF 401" if status == "Failed" else None,
+    }
+
+
+def test_cache_status_pending_failed_and_retry():
+    from iu_ai_engineer.aws.submit import SubmitError, cache_status
+
+    running = _cache_env({"c1": _cache_job("c1", "InProgress", 0.1)})
+    assert cache_status(running, "Qwen/Q", "abc", retry=False) == "c1"
+    assert cache_status(running, "Qwen/Q", "outro", retry=False) is None  # outro commit
+
+    failed = _cache_env({"c2": _cache_job("c2", "Failed", 1)})
+    with pytest.raises(SubmitError, match="--retry-cache"):
+        cache_status(failed, "Qwen/Q", "abc", retry=False)
+    assert cache_status(failed, "Qwen/Q", "abc", retry=True) is None  # deixa iniciar outro
+    old = _cache_env({"c3": _cache_job("c3", "Failed", 48)})
+    assert cache_status(old, "Qwen/Q", "abc", retry=False) is None  # falha antiga não trava
+
+
+def test_submit_cli_answers_cache_pending_without_waiting(job, monkeypatch):
+    import json
+
+    from iu_ai_engineer.aws.submit import CachePending
+
+    path, _calls = job
+    seen = {}
+
+    def pending_submit(spec, plan, job_dir, env, wait_cache=True, retry_cache=False):
+        seen["wait_cache"] = wait_cache
+        raise CachePending("iu-model-cache-1", 95.0, started=False)
+
+    monkeypatch.setattr(cli, "_submit", pending_submit)
+    runner = CliRunner()
+    plan = json.loads(runner.invoke(cli.app, ["--json", "estimate", str(path)]).output)["plan"]
+    out = runner.invoke(
+        cli.app, ["--json", "submit", str(path), "--yes", "--plan-hash", plan["hash"]]
+    )
+    data = json.loads(out.output)
+    assert out.exit_code == 0 and seen["wait_cache"] is False  # o agente nunca fica esperando
+    assert data["status"] == "cache_pending" and not data["submitted"]
+    assert data["cache_job_name"] == "iu-model-cache-1" and data["cache_elapsed_seconds"] == 95
+    assert "Repita" in data["next"]

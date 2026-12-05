@@ -71,6 +71,34 @@ A F2 está concluída. Detalhes técnicos em `docs/design.md` (seção "Catálog
 
 **Pendente para depois:** validar a estimativa de ativações com sequências longas; rodar as evals no harness e no modelo usados na empresa (ex.: Claude Code via Bedrock).
 
+## Status da F3 · Studio (concluída em 05/12/2026)
+
+A F3 está concluída e validada na conta de teste. Detalhes técnicos em `docs/design.md` (seções "Studio (F3)", "Cache miss com o agente" e "Dataset local"); pendências em `TODO.md`.
+
+| Entrega | O que faz | Validação |
+| --- | --- | --- |
+| Studio (`iu-ai-engineer studio`) | Um processo e uma porta: sincroniza `runs/` do S3 num MLflow local (SQLite) e mostra a UI em Gradio | Runs da F1, F2 e de erro sincronizados; job novo acompanhado ao vivo |
+| Aba Runs | Tabela com estado, fase, progresso, loss, instância, duração e custo, resumo no topo e filtros; clique abre o run | Validado |
+| Aba Run | Frase-resumo, linha do tempo das fases ao vivo, memória da GPU real × estimada, uso da instância, custo, erro com a correção, modelo treinado e logs; botões MLflow e ↻ Atualizar | Job com erro, job ao vivo e uso da instância validados |
+| MLflow embutido | UI do MLflow em `/mlflow`, modo *Model training*, gráficos em seções numeradas, *Logged model* apontando para o S3; assistente de IA do MLflow desligado | Comparação de runs e modelo treinado validados |
+| Studio para o agente | Link direto `/?run=<job>&tab=mlflow`, `studio --check` e o bloco `studio` no `status` e no `submit`; a skill passa o link e nunca sobe o studio | Eval 22 |
+| Cache miss sem travar | `submit --json` responde `cache_pending` e retoma sem duplicar; o job de cache aparece no studio e soma tempo e custo ao run | Job real pelo agente + eval 23 |
+| Dataset local | Caminho local no `job.yaml`; envio no submit para `datasets/<projeto>/<hash>/`; `datasets upload` para arquivos grandes | Job real pelo agente + eval 24 |
+| Terminal | Etapas empilhadas (✓ e tempo) no `studio`, no `size` e no `datasets upload` | Validado |
+| Evals novas | Casos 22 a 24 | Claude Code + Sonnet: 3/3, zero falhas de segurança |
+
+**Decisões da F3**
+
+- Uma interface só: a UI do MLflow fica embutida no studio, na mesma origem, em vez de duas UIs separadas.
+- O studio mostra o que é do SageMaker (fases, custo, logs, memória); o MLflow mostra o que é do treino (gráficos, hiperparâmetros, comparação).
+- O modelo treinado fica só no S3: o studio guarda o endereço e nunca baixa o modelo.
+- O agente nunca fica preso num comando longo: o cache miss responde na hora e o mesmo `submit` retoma; o estado do cache saiu do hash do plano.
+- Dataset local com endereço pelo hash do conteúdo: o mesmo arquivo nunca sobe duas vezes e cada run aponta para o dado exato que usou.
+- As skills explicam de forma didática, para quem não conhece a AWS (ex.: o que é um cache miss e por que o treino começa depois).
+- Permissão nova: só `cloudwatch:GetMetricData`, para o uso da instância.
+
+**Pendente para depois:** várias contas AWS (conta fixada no `job.yaml`, confirmação pelo agente, conta por run no studio); proteção para pedidos de ML clássico até a F6; recalibrar a estimativa de tempo de treino.
+
 ## Arquitetura
 
 &#91;embedded content: arquitetura · máquina do cientista e conta AWS\]
@@ -421,17 +449,19 @@ O conhecimento é dividido em três níveis. As skills ficam curtas e curadas, o
 
 **Evals**
 
-- Um conjunto de ~30 pedidos reais, cada um com o `job.yaml` esperado e o motivo de cada escolha.
+- Um conjunto de \~30 pedidos reais, cada um com o `job.yaml` esperado e o motivo de cada escolha.
 - Rodam a cada mudança de skill, template ou catálogo, e em cada harness suportado (Claude Code, Devin CLI e OpenCode). É o que pega regressões quando a AWS publica imagens novas.
 - Métricas: job válido na primeira tentativa, imagem correta, instância adequada e zero violações de política.
 
 ## Roadmap
 
-*[Diagrama no Claude Doc: roadmap · 5 fases e seus gates]*
+&#91;embedded content: roadmap · 5 fases e seus gates\]
 
 O tracking via S3 vem antes da UI porque é o caminho mais arriscado. Depois da F4 entram DPO e full fine-tuning, multi-GPU, mais templates, outros harnesses e, se houver demanda, um agente próprio dentro do studio.
 
-Depois da F4 entra a **F5 · Submissão pelo studio**: o cientista escolhe um job.yaml existente, edita na tela, as mudanças são gravadas de volta no arquivo, revisa o plano e submete. Canal model do cache: modo File até ~10 GB e FastFile acima, limite configurável e a medir na F1 com um modelo de 7B.
+Depois da F4 entra a **F5 · Submissão pelo studio**: o cientista escolhe um job.yaml existente, edita na tela, as mudanças são gravadas de volta no arquivo, revisa o plano e submete. Canal model do cache: modo File até \~10 GB e FastFile acima, limite configurável e a medir na F1 com um modelo de 7B.
+
+F0 a F3 estão concluídas (F3 em 05/12/2026). A última fase é a **F6 · ML clássico** (decidida em 04/12/2026): XGBoost primeiro, depois scikit-learn e LightGBM, reaproveitando plano, ok com hash, limites de custo, tracking, studio e dataset local; mudam o `task` (famílias por algoritmo), as imagens (containers nativos em CPU), o template e o dimensionamento. Até lá, pedidos de ML clássico recebem "ainda não suportado".
 
 ## Riscos e mitigações
 

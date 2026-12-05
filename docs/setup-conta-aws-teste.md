@@ -72,6 +72,8 @@ O pacote depende de `boto3[crt]` porque o boto3 só lê o `login_session` do `aw
      "Action": ["servicequotas:GetServiceQuota", "servicequotas:ListServiceQuotas"],
      "Resource": "*"},
     {"Sid": "ReadPrices", "Effect": "Allow", "Action": "pricing:GetProducts", "Resource": "*"},
+    {"Sid": "InstanceMetrics", "Effect": "Allow", "Action": "cloudwatch:GetMetricData",
+     "Resource": "*"},
     {"Sid": "PassExecutionRole", "Effect": "Allow", "Action": "iam:PassRole",
      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/iu-ai-engineer-sagemaker-exec",
      "Condition": {"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}}}
@@ -83,18 +85,22 @@ Para que serve cada permissão (o que quebra sem ela):
 
 | Sid | Usado por | Sem a permissão |
 | --- | --- | --- |
-| `SageMaker` | `submit`, `status`, `logs`, `models cache`, `warm-pool` | Nada roda |
-| `TrackingBucket` | plano (dataset, cache de modelos), `size` (amostra do dataset), `status`, `metrics` | Plano e acompanhamento falham |
+| `SageMaker` | `submit` (inclui achar o job de cache em andamento), `status`, `logs`, `models cache`, `warm-pool`, `studio` | Nada roda |
+| `TrackingBucket` | plano (dataset, cache de modelos), `size` (amostra do dataset), `status`, `metrics`, `studio`, envio de dataset local (`submit`, `datasets upload`) | Plano e acompanhamento falham |
 | `TrainingLogs` | `logs` | Sem os logs do CloudWatch |
 | `ReadQuotas` | `size` (marca instâncias sem quota) | O `size` mostra "Quotas não consultadas" |
 | `ReadPrices` | plano, `size`, `status` (custo) | Custo pela tabela de fallback ou "n/d" |
+| `InstanceMetrics` | `studio` (CPU, memória, GPU e disco da instância, do CloudWatch) | O card "Uso da instância" mostra "sem permissão" com o que falta; o resto do studio segue normal |
 | `PassExecutionRole` | `submit`, `models cache` | O job não é criado |
 
 O `size` e o plano também leem o `config.json` e o tokenizer do modelo no Hugging Face Hub (rede do
 laptop, sem permissão da AWS) quando o modelo ainda não está no cache.
 
-Situação no fim da F2 (02/12/2026): a F2 não acrescentou permissões além de `ReadQuotas` (usada
-pelo `size`). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
+Situação no fim da F3 (05/12/2026, validada): a F2 não acrescentou permissões além de `ReadQuotas` (usada
+pelo `size`). A F3 acrescenta `InstanceMetrics` (`cloudwatch:GetMetricData`), para o studio mostrar
+o uso da instância; sem ela, o resto do studio funciona. O cache miss sem travar o agente, o
+dataset local (`submit` e `datasets upload`) e o link direto do studio usam permissões que já
+existiam (`sagemaker:*` e o bucket de tracking). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
 um CLI simulado: nenhum dos dois chama a AWS.
 
 *IAM* → *Roles* → *Create role* → *AWS account* → *This account* → anexe

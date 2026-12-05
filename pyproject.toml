@@ -18,7 +18,9 @@ dependencies = [
   "opentelemetry-api>=1.27",
   # SDK v3: resolve a imagem DLC no plano e compila o job.yaml para o ModelTrainer no submit.
   "sagemaker>=3,<4",
-  # TODO(F3): fastapi, uvicorn, mlflow e gradio quando o studio for implementado.
+  # Studio (F3): MLflow local (SQLite) como armazenamento dos runs e Gradio como UI.
+  "mlflow>=3.1,<4",
+  "gradio>=5.30,<6",
 ]
 
 [project.scripts]

@@ -7,9 +7,11 @@ escolhida, para avisar se provavelmente falta memória).
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from iu_ai_engineer.catalogs import instances as instances_catalog
+from iu_ai_engineer.core import datasets
 from iu_ai_engineer.core.dataset_stats import DatasetStats, compute_stats
 from iu_ai_engineer.core.job_spec import JobSpec
 from iu_ai_engineer.core.plan import ModelStatus, Price
@@ -59,12 +61,25 @@ class SizingEnvironment(Protocol):
     def price(self, instance_type: str, region: str | None) -> Price: ...
 
 
+# progress(etapa, feitos, total): acompanha as etapas lentas (o CLI mostra uma barra).
+Progress = Callable[[str, int | None, int | None], None]
+
+
+def _noop(label: str, done: int | None = None, total: int | None = None) -> None:
+    return None
+
+
 def load_inputs(
-    spec: JobSpec, env: SizingEnvironment, model: ModelStatus
+    spec: JobSpec,
+    env: SizingEnvironment,
+    model: ModelStatus,
+    progress: Progress = _noop,
+    job_dir: Any = None,
 ) -> tuple[ModelShape | None, DatasetStats | None, list[str]]:
     notes: list[str] = []
     shape = stats = None
     tokenizer_json = tokenizer_config = None
+    progress("Lendo o config e o tokenizer do modelo", None, None)
     try:
         config, tokenizer_json, tokenizer_config = env.model_files(spec, model)
         if config is None:
@@ -75,8 +90,14 @@ def load_inputs(
         notes.append(str(exc))
     except Exception as exc:
         notes.append(f"Não foi possível ler o modelo ({exc}): memória não estimada.")
+    progress("Lendo uma amostra do dataset e contando tokens", None, None)
     try:
-        text, read, total = env.dataset_sample(spec.train_data)
+        if datasets.is_local(spec.train_data):
+            # Arquivo local: lê direto da máquina, sem precisar enviar antes.
+            local = datasets.resolve(spec.train_data, job_dir)
+            text, read, total = datasets.sample(local, datasets.SAMPLE_BYTES)
+        else:
+            text, read, total = env.dataset_sample(spec.train_data)
         stats = compute_stats(text, read, total, tokenizer_json, tokenizer_config)
         if stats.method == "aproximado":
             notes.append(
@@ -115,8 +136,10 @@ def size_job(
     region: str | None,
     objective: str = "custo",
     candidates: tuple[str, ...] = CANDIDATES,
+    progress: Progress = _noop,
+    job_dir: Any = None,
 ) -> dict[str, Any]:
-    shape, stats, notes = load_inputs(spec, env, model)
+    shape, stats, notes = load_inputs(spec, env, model, progress, job_dir)
     report: dict[str, Any] = {
         "objective": objective,
         "objective_label": OBJECTIVES.get(objective, objective),
@@ -141,6 +164,7 @@ def size_job(
         "seq_len_used": setup.seq_len,
         "tokens_total": tokens,
     }
+    progress("Consultando as quotas de treino da conta", None, None)
     try:
         quotas = env.training_quotas()
     except Exception:
@@ -149,11 +173,11 @@ def size_job(
         notes.append("Quotas não consultadas (sem permissão no Service Quotas ou sem rede).")
 
     names = list(dict.fromkeys([*candidates, spec.instance_type]))
+    names = [n for n in names if (instances_catalog.get(n) or {}).get("gpu_count") == 1]
     options: list[Option] = []
-    for name in names:
+    for i, name in enumerate(names):
         gpu = instances_catalog.get(name)
-        if gpu is None or gpu["gpu_count"] != 1:
-            continue
+        progress(f"Consultando preços: {name}", i, len(names))
         price = env.price(name, region)
         quota = quotas.get(name) if quotas is not None else None
         options.append(evaluate(name, gpu, shape, setup, tokens, price.usd_per_hour, quota))
@@ -326,11 +350,15 @@ def render_sizing(report: dict[str, Any]) -> str:
 
 
 def size_current(
-    spec: JobSpec, env: SizingEnvironment, model: ModelStatus, price: Price
+    spec: JobSpec,
+    env: SizingEnvironment,
+    model: ModelStatus,
+    price: Price,
+    job_dir: Any = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Resumo para o plano: só a instância do job.yaml, com avisos claros."""
     gpu = instances_catalog.get(spec.instance_type)
-    shape, stats, notes = load_inputs(spec, env, model)
+    shape, stats, notes = load_inputs(spec, env, model, job_dir=job_dir)
     warnings = [n for n in notes if n.startswith("Dataset:")]
     if shape is None or gpu is None:
         return ({"dataset": stats.to_dict()} if stats else None), warnings

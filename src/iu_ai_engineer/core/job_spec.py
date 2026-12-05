@@ -89,7 +89,9 @@ class JobSpec(BaseModel):
     use_model_cache: bool = Field(
         default=True, description="Para modelos do Hub, usar o cache central em models/"
     )
-    train_data: str = Field(description="URI s3:// do dataset de treino")
+    train_data: str = Field(
+        description="Dataset de treino: URI s3:// ou arquivo local (o submit envia para o bucket)"
+    )
     validation_data: str | None = None
     instance_type: str
     instance_count: int = Field(default=1, ge=1)
@@ -110,9 +112,13 @@ class JobSpec(BaseModel):
 
     @field_validator("train_data", "validation_data")
     @classmethod
-    def _must_be_s3(cls, value: str | None) -> str | None:
-        if value is not None and not value.startswith("s3://"):
-            raise ValueError("precisa ser uma URI s3://")
+    def _s3_or_local(cls, value: str | None) -> str | None:
+        if value is None or value.startswith("s3://"):
+            return value
+        if "://" in value:
+            raise ValueError("use uma URI s3:// ou o caminho de um arquivo local")
+        if not value.strip():
+            raise ValueError("caminho vazio")
         return value
 
     @field_validator("base_model")

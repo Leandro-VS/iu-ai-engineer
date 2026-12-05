@@ -142,6 +142,23 @@ def test_size_job_recommends_and_explains():
     assert "Recomendação" in text and "Estimativas teóricas" in text
 
 
+def test_size_job_reports_progress_per_step():
+    spec = make_spec(instance_type="ml.g4dn.xlarge", hyperparameters={"epochs": 1})
+    seen = []
+    size_job(
+        spec,
+        SizingEnv(),
+        model_status(),
+        "us-east-1",
+        "custo",
+        progress=lambda label, done=None, total=None: seen.append((label, done, total)),
+    )
+    labels = [label for label, _, _ in seen]
+    assert labels[0].startswith("Lendo o config") and "amostra do dataset" in labels[1]
+    prices = [(d, t) for label, d, t in seen if label.startswith("Consultando preços")]
+    assert prices and prices[0] == (0, prices[0][1]) and prices[-1][0] == prices[-1][1] - 1
+
+
 def test_size_job_suggests_adjustments_when_current_does_not_fit():
     spec = make_spec(
         instance_type="ml.g4dn.xlarge",

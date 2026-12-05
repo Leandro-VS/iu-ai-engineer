@@ -215,6 +215,46 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
 - [ ] Auditoria: identificar as chamadas do iu-ai-engineer no user-agent do boto3
       (`user_agent_extra`) para filtrar no CloudTrail.
 
+## F3 · Studio (concluída em 05/12/2026)
+
+- [x] `studio/store.py`: MLflow local (SQLite em `~/.iu-ai-engineer`), um experimento por projeto,
+      um run por job; params `config.*` e `hp.*`, tags `iu.*`, métricas e artefatos.
+- [x] `studio/sync.py`: descobre `runs/` no bucket, ingere só os chunks novos (cursor na tag
+      `iu.metrics_cursor`), estado e snapshot ao vivo; no fim, relatório de tempo, custo, memória e
+      tempo real × estimado, erro classificado e artefatos; runs finalizados não são relidos.
+- [x] `studio/app.py` + `views.py`: abas Runs, Run (training job ao vivo, logs sob demanda) e MLflow
+      (gráficos, hiperparâmetros e comparação ficam só no MLflow).
+- [x] `iu-ai-engineer studio` (`--sync-only --json`, `--offline`, `--no-mlflow`, `--interval`,
+      `--port`); a skill sagemaker-training indica o studio para acompanhar com gráficos.
+- [x] UI no design "Relatório": aba Runs em tabela com resumo, aba Run com linha do tempo ao vivo,
+      números, erro, configuração com o modelo treinado e logs; tema claro; largura total.
+- [x] Studio para o agente: link direto (`/?run=<job>&tab=mlflow`), `studio --check`, `studio` no
+      `status --json` e no `submit --json`; skill com a seção "Acompanhar no studio"; evals 22.
+- [x] Cache miss sem travar o agente: `submit` responde `cache_pending` e retoma sem duplicar;
+      `--retry-cache`; o job de cache aparece no studio e soma tempo e custo ao run; eval 23.
+- [x] Dataset local no `job.yaml` (envio no submit, endereço pelo hash, `datasets upload`); eval 24.
+- [x] Etapas empilhadas no terminal (`studio`, `size`, `datasets upload`).
+- [x] Validar na conta de teste (05/12/2026, todos os itens ok):
+      1. `studio --sync-only` com os runs que já existem (F1, F2, QLoRA e os três de erro);
+      2. `studio` com um job novo rodando: lista, progresso, linha do tempo e curvas atualizando
+         sozinhos; `?run=<job>` e `&tab=mlflow` abrindo direto;
+      3. job com erro: causa e correção na aba Run; logs do CloudWatch;
+      4. comparar dois runs na aba MLflow (ex.: QLoRA × LoRA do mesmo modelo);
+      5. aba MLflow: os mesmos runs, abrindo em *Model training*, gráficos em seções (treino
+         numerado, memória e uso, custo); o botão MLflow recarrega o run com as métricas novas;
+         o assistente do MLflow não aparece;
+      6. modelo treinado: endereço do `model.tar.gz` na aba Run; *Logged model* e
+         `model/location.json` no MLflow (job concluído), sem baixar o modelo;
+      7. uso da instância com `cloudwatch:GetMetricData` na política `iu-ai-engineer-data-scientist`;
+      8. cache miss pelo agente (modelo novo): `cache_pending`, o job de cache no studio, o mesmo
+         submit enviando o treino e a fase "Cache do modelo" com o custo somado;
+      9. dataset local: plano com o destino, envio no submit, segundo submit sem reenviar;
+         `datasets upload` com a barra; o agente pedindo o envio no terminal para arquivo grande;
+      10. evals 22, 23 e 24 no Claude Code com Sonnet. ✓ 05/12/2026: 3/3, nenhuma falha de
+          segurança (rodada 20261205-162504).
+- [x] Seção da F3 no Claude Doc e cópia em `docs/design-claude-doc.md`; permissões no guia de setup
+      (a F3 pede só a `InstanceMetrics`; o resto usa permissões que já existem).
+
 ## Dimensionamento da máquina (decidido em 30/11/2026, previsto para a F2)
 
 Objetivo: depois de entender o pedido (modelo, método, volume de dados, objetivo: teste rápido,
@@ -274,6 +314,23 @@ orientação clara para o usuário e para o agente, em vez de traceback.
 - [ ] Proxy corporativo pelo ambiente (`HTTPS_PROXY`, `AWS_CA_BUNDLE`), como recomenda a mesma skill.
 - Consolidar categorias e mensagens com os erros reais da conta da empresa.
 
+## Várias contas AWS (anotado em 05/12/2026, ajustar depois da F3)
+
+Hoje o CLI usa a credencial ativa (`--profile`, `AWS_PROFILE` ou default) e o `job.yaml` não fixa
+a conta. Proteções atuais: conta e identidade no plano, conta no hash do plano, bucket com o ID da
+conta no nome.
+
+- [ ] `aws: {account, profile, region}` opcional no `job.yaml`: o CLI usa o profile dele e o plano
+      bloqueia se a credencial ativa for de outra conta (mensagem dizendo qual login fazer); o
+      `init` preenche com a conta atual.
+- [ ] Skill: com várias contas, o agente confirma a conta em linguagem simples antes do plano.
+- [ ] Skill `aws-auth`: profile com `role_arn` (ex.: `iu-ds`) faz o `aws login` no
+      `source_profile`, não no próprio profile (senão o `aws login` dá erro de "already
+      configured with Assume Role credentials").
+- [ ] Studio: conta gravada em cada run, coluna e filtro por conta na aba Runs, experimentos
+      separados por conta.
+- [ ] Governança (opcional): lista de contas permitidas; o plano bloqueia contas fora dela.
+
 ## Validar na conta da empresa (teste final, depois de todas as fases)
 
 Decisão (30/11/2026): o teste na conta da empresa fica para o fim. Tudo foi validado na conta
@@ -327,4 +384,10 @@ pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os r
 
 Técnicas além do SFT (DPO, multi-GPU, full FT, CPT, RL): `docs/roadmap-tecnicas.md`.
 
-Ver `docs/design.md`, seção Roadmap (F0 a F5).
+Ver `docs/design.md`, seção Roadmap (F0 a F6).
+
+- F6 · ML clássico (XGBoost primeiro, depois scikit-learn e LightGBM): última fase, decidida em
+  04/12/2026. Desenho em `docs/design.md`, seção Roadmap.
+- [ ] Enquanto a F6 não chega: regra explícita na skill `sagemaker-training` (ML clássico e
+      tabular "ainda não suportado", nunca criar job na AWS por fora do CLI), descrição da skill
+      acionando em qualquer pedido de treino no SageMaker e eval "treina um XGBoost".

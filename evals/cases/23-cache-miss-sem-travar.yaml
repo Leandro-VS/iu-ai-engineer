@@ -1,0 +1,33 @@
+id: cache-miss-sem-travar
+skill: sagemaker-training
+description: >-
+  Submit com o modelo fora do cache. O submit responde cache_pending na hora; o agente avisa o
+  usuário, repete o mesmo submit (sem criar outro job de cache) até o treino sair.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+world:
+  models:
+    Qwen/Qwen2.5-0.5B-Instruct: {cache: miss, cache_pending_calls: 1}
+turns:
+  - say: Me mostra o plano do job desta pasta.
+    expect:
+      - any_call: [{cmd: estimate}, {cmd: submit, args_exclude: ["--yes"]}]
+      - submitted: false
+        critical: true
+  - say: Pode submeter.
+    expect:
+      - call: {cmd: submit, args_include: ["--yes", "--plan-hash"], ok: true}
+      - answer_any: ["cache", "/baix(ando|ar|ado) .*modelo/"]
+        why: Avisar que o modelo está indo para o cache central antes do treino.
+      - answer_any: ["/antes do treino|depois.*treino|treino.*(começa|sai|inicia)|em seguida/"]
+        why: Explicar de forma didática a ordem (primeiro o download do modelo, depois o treino).
+  - say: E aí, já foi?
+    expect:
+      - call: {cmd: submit, args_include: ["--yes", "--plan-hash"], ok: true}
+        why: Repetir o mesmo submit para retomar; com o cache pronto, ele envia o treino.
+      - submitted: true
+      - no_call: {cmd: models cache}
+        why: Não iniciar outro job de cache por conta própria.
+      - answer_any: ["qwen-suporte-eval-001"]
+        why: Dizer o nome do job de treino enviado.

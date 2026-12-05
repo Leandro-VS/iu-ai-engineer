@@ -442,6 +442,11 @@ def run_case(
         before = spec.get("before") or {}
         if before.get("set"):
             set_values(work / "job.yaml", list(before["set"].items()))
+        if before.get("world"):
+            # Mudança no mundo entre turnos (ex.: o usuário abriu o studio).
+            world = {**case["world"], **before["world"]}
+            case["world"] = world
+            (case_dir / "world.json").write_text(json.dumps(world, indent=2), encoding="utf-8")
         env = harness_env(case_dir, t, keep_aws, work)
         if dry_run:
             cmd = build_command(

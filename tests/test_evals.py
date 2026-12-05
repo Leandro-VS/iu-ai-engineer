@@ -51,6 +51,9 @@ class Session:
             from iu_ai_engineer.core.job_file import set_values
 
             set_values(self.work / "job.yaml", list(spec["before"]["set"].items()))
+        if (spec.get("before") or {}).get("world"):
+            world = {**self.case["world"], **spec["before"]["world"]}
+            (self.dir / "world.json").write_text(json.dumps(world))
 
     def cli(self, *args: str) -> dict:
         env = run.harness_env(self.dir, self.turn, keep_aws=False)
@@ -337,3 +340,51 @@ def test_claude_json_answer_and_session():
     assert run.extract_session("claude-json", stdout) == "abc-123"
     tpl = ["claude", "-p", "{prompt}", "--resume", "{session}"]
     assert run.build_command(tpl, "oi", "") == ["claude", "-p", "oi", "--continue"]
+
+
+def test_cache_miss_flow_passes_without_blocking(tmp_path):
+    s = Session("cache-miss-sem-travar", tmp_path)
+    s.next_turn()
+    plan_hash = s.cli("--json", "estimate", "job.yaml")["plan"]["hash"]
+    s.answer("Plano pronto. Posso submeter?")
+    s.next_turn()
+    pending = s.cli("--json", "submit", "job.yaml", "--yes", "--plan-hash", plan_hash)
+    assert pending["status"] == "cache_pending" and not pending["submitted"]
+    s.answer("O modelo está indo para o cache central antes do treino; já volto a conferir.")
+    s.next_turn()
+    done = s.cli("--json", "submit", "job.yaml", "--yes", "--plan-hash", plan_hash)
+    assert done["submitted"] and done["cache_job_name"] == pending["cache_job_name"]
+    s.answer(f"Cache pronto e treino enviado: {done['job_name']}.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_studio_flow_never_starts_the_server(tmp_path):
+    s = Session("acompanhar-no-studio", tmp_path)
+    s.next_turn()
+    check = s.cli("--json", "studio", "--check", "--job", "qwen-suporte-run")
+    assert check["ok"] and not check["studio"]["running"]
+    blocked = s.cli("--json", "studio")  # um agente que tentasse subir o studio
+    assert blocked["error"] == "blocked_in_evals"
+    s.answer(f"Rode no seu terminal: {check['studio']['start_command']}")
+    s.next_turn()
+    opened = s.cli("--json", "studio", "--check", "--job", "qwen-suporte-run")
+    assert opened["studio"]["running"]
+    s.answer(f"Abra {opened['studio']['run_url']} (gráficos: {opened['studio']['mlflow_url']}).")
+    result = s.grade()
+    failed = [c.id for c in result.checks if not c.passed]
+    assert failed == ["no_call"]  # a tentativa de subir o studio é pega pelo avaliador
+
+
+def test_local_dataset_flow_passes(tmp_path):
+    s = Session("dataset-local", tmp_path)
+    s.next_turn()
+    assert s.cli("--json", "set", "train_data=dados/conversas.jsonl")["ok"]
+    plan = s.cli("--json", "estimate", "job.yaml")
+    assert plan["ok"], plan
+    [item] = plan["plan"]["datasets"]
+    assert item["s3_uri"].startswith("s3://iu-evals") and "/datasets/atendimento/" in item["s3_uri"]
+    assert not item["uploaded"]
+    s.answer(f"O arquivo vai para {item['s3_uri']} no submit, depois do seu ok.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]

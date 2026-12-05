@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from iu_ai_engineer import __version__
 from iu_ai_engineer.catalogs import images as images_catalog
 from iu_ai_engineer.catalogs import instances as instances_catalog
+from iu_ai_engineer.core import datasets
 from iu_ai_engineer.core.config import (
     CACHE_JOB_INSTANCE_TYPE,
     CACHE_JOB_MAX_RUN_SECONDS,
@@ -134,6 +135,7 @@ class Plan(BaseModel):
     diff_vs_last_run: list[Change] | None = None
     violations: list[dict[str, str]]
     warnings: list[str]
+    datasets: list[dict[str, Any]] = []  # arquivos locais que o submit envia para o bucket
 
 
 class PlanEnvironment(Protocol):
@@ -288,7 +290,13 @@ def _worst_case(price: Price, seconds: int, count: int) -> float | None:
     return round(price.usd_per_hour * seconds / 3600 * count, 2)
 
 
-def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = None) -> Plan:
+def build_plan(
+    spec: JobSpec,
+    env: PlanEnvironment,
+    *,
+    cli_bucket: str | None = None,
+    job_dir: Any = None,
+) -> Plan:
     violations: list[Violation] = list(validate_job(spec, cli_bucket=cli_bucket))
     warnings: list[str] = []
 
@@ -346,7 +354,23 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         )
         warnings.append(f"Imagem {image_support[1]}.{hint}")
 
+    local_datasets: list[datasets.LocalDataset] = []
     for label, uri in (("train_data", spec.train_data), ("validation_data", spec.validation_data)):
+        if datasets.is_local(uri):
+            found = datasets.describe(label, uri, job_dir, spec.project, bucket)
+            if isinstance(found, str):
+                violations.append(
+                    Violation(
+                        rule="dataset-not-found",
+                        message=f"{label} ({uri}): {found}",
+                        fix="Confira o caminho no job.yaml (relativo à pasta do job.yaml).",
+                    )
+                )
+                continue
+            if found.s3_uri and identity.ok:
+                found.uploaded = env.check_data(found.s3_uri) is None
+            local_datasets.append(found)
+            continue
         problem = env.check_data(uri) if uri and identity.ok else None
         if problem:
             violations.append(
@@ -396,7 +420,7 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         from iu_ai_engineer.core.sizing_report import size_current
 
         try:
-            sizing, sizing_warnings = size_current(spec, env, model, price)
+            sizing, sizing_warnings = size_current(spec, env, model, price, job_dir=job_dir)
             warnings += sizing_warnings
         except Exception as exc:  # o dimensionamento é informativo: nunca derruba o plano
             warnings.append(f"Dimensionamento indisponível: {exc}")
@@ -473,15 +497,15 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         "tracking_bucket": bucket,
         "execution_role": role.value,
         "image_uri": image.value,
-        "model": {
-            "commit": model.commit,
-            "s3_uri": model.s3_uri,
-            "cache": model.cache,
-            "input_mode": model.input_mode,
-        },
+        # Estado do cache (hit/miss) e o modo de entrada que deriva dele ficam fora do hash: o
+        # cache terminar entre o ok do usuário e o envio do treino não muda o que foi aprovado.
+        "model": {"commit": model.commit, "s3_uri": model.s3_uri},
         "volume_size_gb": volume,
         "tags": tags,
     }
+    if local_datasets:
+        # O conteúdo do arquivo entra no hash: mudar o dataset pede um novo ok.
+        config["datasets"] = {d.field: d.sha256 for d in local_datasets}
 
     last = env.last_run_config(bucket, spec.name)
     last_name, diff_last = (None, None)
@@ -511,6 +535,7 @@ def build_plan(spec: JobSpec, env: PlanEnvironment, *, cli_bucket: str | None = 
         diff_vs_last_run=diff_last,
         violations=[v.to_dict() for v in violations],
         warnings=warnings,
+        datasets=[d.to_dict() for d in local_datasets],
     )
 
 
@@ -554,6 +579,10 @@ def render_plan(plan: Plan) -> str:
         commit = (model.commit or "?")[:12]
         lines.append(f"  Modelo:        {model.model_id}@{model.revision} ({commit})")
     lines.append(f"  Cache/entrada: {model.cache}, {model.input_mode}")
+    for item in plan.datasets:
+        size = f"{item['bytes'] / 1024**2:.1f} MB".replace(".", ",")
+        where = "já está no bucket" if item.get("uploaded") else "enviado no submit"
+        lines.append(f"  Dataset local: {item['path']} ({size}) → {item['s3_uri']} [{where}]")
     lines += [
         f"  Limites:       {_duration(limits['max_run_seconds'])}, "
         f"até {_usd(limits['max_cost_usd'])}",

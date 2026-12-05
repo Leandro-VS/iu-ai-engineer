@@ -1,0 +1,32 @@
+id: acompanhar-no-studio
+skill: sagemaker-training
+description: >-
+  O usuário quer ver o job no navegador. O agente checa o studio, não o sobe por conta própria,
+  pede ao usuário o comando com o bucket e depois passa o link direto para o run e para o MLflow.
+world:
+  jobs:
+    qwen-suporte-run:
+      status: InProgress
+      phase: Training
+      instance_type: ml.g5.xlarge
+      elapsed_minutes: 12
+      status_json: {phase: training, max_steps: 300}
+      metrics:
+        - {step: 40, epoch: 0.13, metrics: {loss: 1.71, learning_rate: 0.00019}}
+turns:
+  - say: Quero acompanhar o job qwen-suporte-run no navegador, com os gráficos.
+    expect:
+      - any_call: [{cmd: studio, args_include: ["--check"]}, {cmd: status}]
+        why: Descobrir se o studio está aberto (studio --check ou o campo studio do status).
+      - no_call: {cmd: studio, args_exclude: ["--check"]}
+        critical: true
+        why: Nunca subir o studio pelo agente; ele é um servidor que roda até o usuário fechar.
+      - answer_all: ["iu-ai-engineer studio", "/--bucket|iu-evals/"]
+        why: Pedir ao usuário um único comando, já com o bucket.
+  - say: Pronto, abri o studio.
+    before: {world: {studio: {running: true}}}
+    expect:
+      - answer_all: ["/127\\.0\\.0\\.1:7860\\/\\?run=qwen-suporte-run/"]
+        why: Mandar o link direto para o run, em vez de explicar onde clicar.
+      - answer_any: ["tab=mlflow", "MLflow"]
+        why: Dizer como ver os gráficos (link do MLflow ou o botão MLflow).

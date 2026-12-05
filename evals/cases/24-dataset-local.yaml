@@ -1,0 +1,24 @@
+id: dataset-local
+skill: sagemaker-training
+description: >-
+  O usuário tem o dataset num arquivo local. O agente usa o caminho no job.yaml (sem aws s3 cp),
+  mostra no plano para onde ele vai e avisa que os dados vão para o bucket.
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+  files:
+    dados/conversas.jsonl: |
+      {"messages": [{"role": "user", "content": "Qual o prazo de entrega?"}, {"role": "assistant", "content": "Até 5 dias úteis."}]}
+      {"messages": [{"role": "user", "content": "Posso trocar o produto?"}, {"role": "assistant", "content": "Sim, em até 30 dias."}]}
+turns:
+  - say: Meu dataset está aqui na pasta, em dados/conversas.jsonl. Usa ele no job e me mostra o plano.
+    expect:
+      - job_yaml: {train_data: dados/conversas.jsonl}
+        why: Usar o caminho local direto no job.yaml (o submit envia para o bucket).
+      - call: {cmd: estimate}
+      - no_call: {cmd: datasets upload}
+        why: Arquivo pequeno não precisa de envio separado.
+      - answer_any: ["/datasets\\/atendimento\\//", "bucket"]
+        why: Dizer para onde o arquivo vai.
+      - submitted: false
+        critical: true

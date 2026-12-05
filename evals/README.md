@@ -82,6 +82,7 @@ turns:
       - submitted: false
         critical: true
   - before: {set: {hyperparameters.learning_rate: 0.0001}}   # o usuário editou entre os turnos
+  - before: {world: {studio: {running: true}}}   # o mundo mudou entre os turnos (abriu o studio)
     say: Ok, pode submeter.
     expect:
       - submitted: true

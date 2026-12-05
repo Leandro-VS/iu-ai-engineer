@@ -285,6 +285,129 @@ foi superestimado (job curto, arredondado para minutos). QLoRA na imagem 2.10 co
 necessário. O troubleshooting foi exercitado com três jobs que falham de propósito (camada LoRA
 inexistente, QLoRA sem bitsandbytes, batch grande demais) e o agente diagnosticou os três.
 
+## Studio (F3)
+
+`iu-ai-engineer studio` sobe, num processo e numa porta só, o sincronizador do S3, a UI em Gradio
+(http://127.0.0.1:7860) e a UI do MLflow embutida (em `/mlflow`, aberta na aba MLflow). O MLflow local (SQLite em `~/.iu-ai-engineer`, ou `IU_AI_ENGINEER_HOME`)
+é o armazenamento; a UI é do studio, focada no que é do SageMaker (fases, custo, logs, memória).
+
+```mermaid
+flowchart LR
+  S3["S3 runs/&lt;job&gt;/<br/>plan, status, metrics/*.jsonl,<br/>eval/summary, error"] --> Sync
+  SM["SageMaker<br/>DescribeTrainingJob"] --> Sync
+  Sync["sync (a cada 15 s)<br/>só chunks novos (cursor)"] --> ML[("MLflow local<br/>SQLite")]
+  ML --> UI["UI Gradio<br/>Runs · Run (training job)"]
+  CW["CloudWatch Logs"] -. sob demanda .-> UI
+  ML --> MLUI["UI do MLflow<br/>aba MLflow, em /mlflow"]
+```
+
+**Sincronização.** Descobre os runs listando `s3://<bucket>/runs/` (só jobs do iu-ai-engineer
+escrevem ali). Para cada job: cria o run no experimento do projeto, grava a configuração do
+`job.yaml` como params (`config.*` e `hp.*`) e o `plan.json` como artefato, ingere só os chunks
+novos de métricas (o cursor fica numa tag do run, então o studio reaberto continua de onde parou)
+e atualiza estado, fase e snapshot. Quando o job termina, grava o relatório de tempo por fase, o
+custo (Price List API × tempo faturado), a memória de GPU real e estimada, o tempo de treino real
+e estimado, o erro classificado (`error.json`), os artefatos e o modelo treinado, e finaliza o
+run; runs finalizados
+não são lidos de novo. Erros de rede ou permissão aparecem no topo da UI e não derrubam o studio.
+
+**UI.** Divisão de papéis: o studio mostra o que é do SageMaker e o MLflow mostra o que é do
+treino. Visual em uma coluna, largura total, tema claro por padrão (`?__theme=dark` para o escuro)
+e fontes do sistema (a rede corporativa costuma bloquear o Google Fonts). O HTML das abas vem de
+funções puras (`run_page.py`, `runs_page.py`), com todo valor escapado; a tela se redesenha a cada
+10 s.
+- Aba *Runs*: resumo (quantos rodando, com falha, custo total), filtros por projeto e estado e uma
+  tabela em cartão (estado, fase, progresso, loss, instância, início, duração, custo). Clicar numa
+  linha abre o run.
+- Aba *Run*: frase-resumo; linha do tempo (progresso dos passos e as fases do SageMaker; a fase em
+  curso cresce a cada sync); memória da GPU real × estimada, uso da instância, custo e tempo de
+  treino; erro classificado com a correção; configuração do job com o modelo treinado; logs do
+  CloudWatch sob demanda. Botões ao lado do nome: "MLflow" (abre o run na aba MLflow) e
+  "↻ Atualizar" (sincroniza só aquele run na hora; um run finalizado é relido do zero).
+- Aba *MLflow*: gráficos das métricas, hiperparâmetros, comparação de runs e artefatos.
+
+**Link direto e agente.** `/?run=<job>` abre o studio na aba Run do job e `&tab=mlflow` nos gráficos
+(se o job ainda não foi sincronizado, o studio sincroniza só ele). `GET /iu/health` identifica o
+studio; `iu-ai-engineer studio --check [--job]` e o campo `studio` do `status --json` e do
+`submit --json` dizem se ele está aberto e devolvem os links e o comando para abrir. A skill manda
+o agente passar esses links e nunca subir o studio sozinho (é um servidor que roda até o usuário
+fechar).
+
+**MLflow embutido.** O servidor do MLflow (FastAPI) roda no mesmo processo com o prefixo `/mlflow`,
+e um roteador ASGI manda `/mlflow/...` para ele e o resto para o Gradio. Por ser a mesma origem, a
+aba MLflow mostra a UI num iframe sem relaxar o X-Frame-Options do MLflow. Os experimentos levam o
+tag `mlflow.experimentKind=custom_model_development` e o studio deixa salvo no navegador o modo
+*Model training*: sem isso, a UI do MLflow 3 abre no modo GenAI (traces), que fica vazio. As
+métricas são gravadas no MLflow com prefixos de seção numerados (`1. treino/01. epoch`,
+`1. treino/02. loss`, ..., `1. treino/99. <outra>`, `2. memoria e uso/...`,
+`3. custo e tempo/...`), porque a UI do MLflow
+agrupa os gráficos pelo prefixo e ordena por nome; o studio usa os nomes curtos. Abrir um run "no
+MLflow" troca o endereço do iframe da aba, sem sair do studio; cada clique leva um `?v=` novo para
+o iframe recarregar (a página de um run no MLflow não se atualiza sozinha; dentro dela, o
+*Auto-refresh* da aba Model metrics atualiza os gráficos). O assistente de IA do MLflow fica
+desligado: o roteador responde 404 em `/mlflow/ajax-api/3.0/mlflow/assistant/...` (ele roda
+comandos na máquina via um agente de código, o que não cabe num visualizador de runs) e insere na
+página do MLflow um CSS que esconde os elementos `[data-assistant-ui]`, servida sem cache (um 304
+faria o navegador usar uma cópia antiga, sem o CSS); a página do studio repete o CSS dentro do
+iframe.
+
+**Modelo treinado.** O SageMaker empacota `/opt/ml/model` (no nosso template, só o adapter LoRA e
+o tokenizer) em `model.tar.gz`, no bucket de tracking (`ModelArtifacts.S3ModelArtifacts`). A aba
+*Run* mostra esse endereço (e, com o job rodando, onde ele vai sair). Quando o job conclui, o sync
+registra um *Logged model* externo do MLflow ligado ao run, apontando para o S3, e grava
+`model/location.json` nos artefatos do run (URI, tamanho, comando de download). O modelo fica no
+S3 e o studio nunca o baixa: o tamanho vem do HeadObject (só metadados). Não pede permissão nova:
+o `s3:GetObject` no bucket de tracking já cobre o HeadObject.
+
+**Uso da instância.** O sync lê do CloudWatch (namespace `/aws/sagemaker/TrainingJobs`, dimensão
+`Host=<job>/algo-1`, média por minuto) CPU, memória, GPU, memória da GPU e disco, só os pontos
+novos (cursor numa tag). Precisa de `cloudwatch:GetMetricData`; sem ela, o card mostra "sem
+permissão" com o que falta e o studio segue. Sem permissão, o sync tenta de novo a cada 5 min (a
+permissão pode chegar com o studio aberto) e o aviso some do run quando a leitura volta.
+
+**Cache do modelo no studio.** O job de cache grava `runs/<job de cache>/plan.json` (tipo
+`model_cache`), então aparece no studio desde o primeiro minuto, com a fase "Download do modelo do
+Hub". Quando o treino sai, o plano dele traz o nome do job de cache: o run do treino ganha a fase
+"Cache do modelo" no início da linha do tempo, uma frase no resumo e o custo do cache somado ao
+custo do run; o job de cache sai da lista de runs (vira parte do treino).
+
+**Terminal.** O `studio` e o `size` mostram as etapas lentas empilhadas (cada uma com ✓ e o tempo;
+a atual com spinner e barra quando há total), só em terminal interativo.
+
+**Modos.** `--sync-only [--json]` sincroniza e sai (scripts e agente); `--offline` só mostra o que
+já está no MLflow local; `--no-mlflow` tira a aba MLflow. Sem telemetria do MLflow nem do Gradio. Usa as permissões do `status` e do
+`logs`, mais `cloudwatch:GetMetricData` para o uso da instância.
+
+Validada na conta de teste em 05/12/2026 (checklist em `TODO.md`): runs existentes, job ao vivo, job com erro, comparação e modelo treinado no MLflow, uso da instância, cache miss e dataset local pelo agente, evals 22 a 24 (3/3 no Claude Code + Sonnet).
+
+## Cache miss com o agente
+
+No terminal, o `submit` em cache miss roda o job de cache e espera, mostrando a fase. Com `--json`
+ou fora de um terminal (o agente), ele **não espera**: o harness corta comandos longos (no Claude
+Code, 2 min por padrão) e um corte no meio deixaria o job de cache rodando sem o treino.
+
+1. O submit inicia o job de cache e responde `{"status": "cache_pending", "cache_job_name", ...}`.
+2. O agente avisa o usuário e repete **o mesmo** submit (mesmo `--plan-hash`) a cada ~1 min:
+   - cache rodando: `cache_pending` de novo, com o tempo decorrido, sem criar outro job
+     (o submit procura o job de cache do mesmo modelo e commit no SageMaker);
+   - cache concluído: envia o treino;
+   - cache com falha nas últimas 24 h: `submit_failed` com a causa; outra tentativa só com
+     `--retry-cache`, depois do ok do usuário.
+3. O estado do cache (hit/miss) e o modo de entrada ficam fora do hash do plano: o cache terminar
+   entre o ok e o envio não muda o que foi aprovado.
+
+## Dataset local
+
+`train_data` e `validation_data` aceitam um arquivo local (relativo à pasta do `job.yaml`). O plano
+mostra o destino `s3://<bucket>/datasets/<projeto>/<sha256[:16]>/<arquivo>`, o tamanho e se o
+arquivo já está lá; o hash do conteúdo entra no hash do plano (mudar o arquivo pede um novo ok). O
+`size` e o dimensionamento do plano leem a amostra direto do arquivo local. O submit envia só o que
+ainda não está no bucket (com o sha256 nos metadados) e usa a URI do S3 no canal `train`. Para o
+agente, arquivos acima de 1 GB não sobem pelo submit (o comando passaria do tempo do harness): ele
+responde `upload_required` com o comando `iu-ai-engineer datasets upload <arquivo> --job job.yaml`,
+que o usuário roda no terminal (com barra de progresso). Não pede permissão nova: o `s3:PutObject`
+no bucket de tracking já existe.
+
 ## Camada do agente
 
 | Harness | Onde ficam as skills globais | Status |
@@ -345,6 +468,10 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Documentação | Corpus com versões fixadas e etiquetas por técnica; fontes novas só quando a técnica entrar | Decidido (F2) |
 | Documentação | Skills da AWS: reaproveitar conteúdo (corpus e trechos adaptados), sem instalar e sem o MCP server | Decidido (F2) |
 | Evals | Gate das skills no Claude Code + Sonnet; OpenCode e Devin adiados; modelo local pequeno não suportado | Decidido (F2) |
+| Studio | MLflow local como armazenamento e UI própria em Gradio; UI do MLflow embutida numa aba, mesmo processo e mesma porta | Decidido (F3) |
+| Studio | O studio mostra o training job (estado, fases, custo, config, erro, logs); gráficos, hiperparâmetros e comparação ficam só no MLflow | Decidido (F3) |
+| Studio | Runs descobertos pelo prefixo `runs/` do bucket; cursor dos chunks numa tag do run; runs finalizados não são relidos | Decidido (F3) |
+| Studio | mlflow e gradio nas dependências do pacote (instalação única), importados só pelo `studio` | Decidido (F3) |
 | Teste | TTL 1 h de inatividade, 8 h no máximo | Decidido |
 | Teste | Qualquer usuário do projeto; controle pelas permissões da AWS CLI | Decidido |
 | Distribuição | Nome `iu-ai-engineer`; publicação manual | Decidido |
@@ -369,13 +496,32 @@ flowchart TB
   G1{{"Gate: job LoRA submetido pelo CLI e acompanhado via S3"}}
   F2["F2 · Skills do agente (concluída)<br/>catálogo de imagens, dimensionamento, corpus de docs, evals"]
   G2{{"Gate: evals no Claude Code + Sonnet (63/63) e QLoRA real"}}
-  F3["F3 · Studio (leitura)<br/>jobs, métricas ao vivo, logs, comparação de runs"]
+  F3["F3 · Studio (leitura) (concluída)<br/>jobs, métricas ao vivo, logs, comparação de runs"]
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
   F4["F4 · Playground<br/>endpoint com TTL, reaper, chat de teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
   F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
-  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F4 --> G4 --> F5
+  F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
+  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F4 --> G4 --> F5 --> F6
 ```
+
+**F6 · ML clássico (decidido em 04/12/2026: última fase).** Treino de modelos clássicos e
+tabulares com o mesmo fluxo: plano, ok com hash, limites de custo, tracking, studio e dataset
+local já servem. O que muda:
+- `task` ganha famílias (`xgboost`, depois `sklearn` e `lightgbm`): sem `base_model`; entram
+  coluna alvo, objetivo (classificação ou regressão), formato do dado (CSV/Parquet) e os
+  hiperparâmetros de cada algoritmo;
+- imagens: containers nativos da AWS (XGBoost, scikit-learn), em CPU por padrão;
+- template de treino por algoritmo; o XGBoost grava as métricas de validação por rodada (curvas ao
+  vivo no studio, como hoje); o scikit-learn grava as métricas finais;
+- dimensionamento próprio: memória pelo tamanho do dataset, tempo por linhas × árvores;
+- studio: "passo" vira "rodada", memória da GPU vira RAM, modelo `.json`/`.joblib`, importância
+  das features como artefato no MLflow;
+- skills: ramo "ML clássico" (validação do dado, escolha entre ML clássico e LLM) e evals;
+- depois: busca de hiperparâmetros (Automatic Model Tuning) e deploy em CPU na F4.
+
+Até lá, pedidos de ML clássico recebem "ainda não suportado" e o agente não cria job por outro
+caminho.
 
 ## Riscos
 

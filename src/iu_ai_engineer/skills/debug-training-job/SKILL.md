@@ -66,6 +66,11 @@ nem em IAM sem o ok do usuário.
 
 ## Como responder
 
+Comece com uma ou duas frases em linguagem simples para quem não conhece a AWS: o que deu errado,
+o que isso significa (ex.: "a GPU dessa máquina não tem memória para esse modelo com esse
+batch") e qual a correção sugerida. Explique termos técnicos na primeira vez que aparecerem.
+Depois, os detalhes:
+
 1. Job, estado e linha do tempo das fases (com tempo em cada uma).
 2. Categoria da falha e a evidência: o `FailureReason` e uma ou duas linhas decisivas do log.
 3. A correção, da mais segura para a mais arriscada, com o comando `set` quando for mudança no

@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import sys
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -46,7 +48,11 @@ app.add_typer(skills_app, name="skills")
 app.add_typer(images_app, name="images")
 app.add_typer(docs_app, name="docs")
 app.add_typer(warm_app, name="warm-pool")
+datasets_app = typer.Typer(
+    help="Datasets locais enviados para o bucket (datasets/).", no_args_is_help=True
+)
 app.add_typer(models_app, name="models")
+app.add_typer(datasets_app, name="datasets")
 
 JobPath = Annotated[Path, typer.Argument(help="Caminho do job.yaml")]
 Yes = Annotated[bool, typer.Option("--yes", help="Confirma uma ação que gera custo na AWS.")]
@@ -211,7 +217,10 @@ def init(
     task: Annotated[str | None, typer.Option(help="sft-lora ou sft-qlora")] = None,
     model: Annotated[str | None, typer.Option(help="Modelo base: org/nome do Hub ou s3://")] = None,
     train_data: Annotated[
-        str | None, typer.Option(help="Dataset de treino (s3://...jsonl)")
+        str | None,
+        typer.Option(
+            help="Dataset de treino: s3://...jsonl ou um arquivo local (enviado no submit)"
+        ),
     ] = None,
     instance_type: Annotated[str | None, typer.Option(help="Instância do treino")] = None,
     force: Annotated[bool, typer.Option(help="Sobrescreve arquivos existentes.")] = False,
@@ -235,7 +244,9 @@ def init(
         "project": ask("Projeto", project, name),
         "task": ask("Tarefa (sft-lora ou sft-qlora)", task, defaults["task"]),
         "base_model": ask("Modelo base", model, defaults["base_model"]),
-        "train_data": ask("Dataset de treino (s3://)", train_data, defaults["train_data"]),
+        "train_data": ask(
+            "Dataset de treino (s3:// ou arquivo local)", train_data, defaults["train_data"]
+        ),
         "instance_type": ask("Instância", instance_type, defaults["instance_type"]),
     }
     try:
@@ -318,7 +329,9 @@ def estimate(
     """Monta o plano do job (dry-run): config resolvida, custo, limites, cache e bloqueios."""
     spec = _load_spec(ctx, job)
     with tracer.start_as_current_span("cli.estimate"):
-        plan = build_plan(spec, _plan_env(profile, region), cli_bucket=bucket)
+        plan = build_plan(
+            spec, _plan_env(profile, region), cli_bucket=bucket, job_dir=job.resolve().parent
+        )
     _emit(ctx, {"ok": plan.ready, "plan": plan.model_dump(mode="json")}, render_plan(plan))
     if not plan.ready:
         raise typer.Exit(code=1)
@@ -347,27 +360,59 @@ def size(
             f"Objetivo inválido: use {', '.join(OBJECTIVES)}.",
         )
         raise typer.Exit(code=1)
+    from rich.console import Console
+
     spec = _load_spec(ctx, job)
     env = _plan_env(profile, region)
-    identity = env.identity()
-    if not identity.ok:
+    console = Console(stderr=True)
+    show = not (ctx.obj and ctx.obj.get("json")) and console.is_terminal
+    report = None
+    # Barra no terminal: ler o modelo, a amostra do dataset e os preços pode levar um tempo.
+    with _steps(console, show) as step, tracer.start_as_current_span("cli.size"):
+        step("Conferindo as credenciais da AWS")
+        identity = env.identity()
+        if identity.ok:
+            step("Verificando o modelo (cache central)")
+            model = env.model_status(spec, resolve_tracking_bucket(spec, bucket))
+            report = size_job(
+                spec,
+                env,
+                model,
+                identity.region,
+                objective,
+                progress=step,
+                job_dir=job.resolve().parent,
+            )
+    if report is None:
         _emit(
             ctx,
             {"ok": False, "error": "aws_credentials", "detail": identity.error},
             f"Credenciais AWS indisponíveis: {identity.error}",
         )
         raise typer.Exit(code=1)
-    with tracer.start_as_current_span("cli.size"):
-        model = env.model_status(spec, resolve_tracking_bucket(spec, bucket))
-        report = size_job(spec, env, model, identity.region, objective)
     _emit(ctx, {"ok": True, "sizing": report}, render_sizing(report))
 
 
-def _submit(spec: JobSpec, plan: Any, job_dir: Path, env: Any) -> Any:
+def _submit(
+    spec: JobSpec,
+    plan: Any,
+    job_dir: Path,
+    env: Any,
+    wait_cache: bool = True,
+    retry_cache: bool = False,
+) -> Any:
     """Separado para os testes trocarem pelo falso."""
     from iu_ai_engineer.aws.submit import submit_job
 
-    return submit_job(spec, plan, job_dir, env, log=lambda m: typer.echo(m, err=True))
+    return submit_job(
+        spec,
+        plan,
+        job_dir,
+        env,
+        log=lambda m: typer.echo(m, err=True),
+        wait_cache=wait_cache,
+        retry_cache=retry_cache,
+    )
 
 
 @app.command()
@@ -381,19 +426,25 @@ def submit(
     bucket: Annotated[str | None, typer.Option(help="Bucket de tracking")] = None,
     profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
     region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+    retry_cache: Annotated[
+        bool,
+        typer.Option(help="Tenta de novo o job de cache do modelo que falhou nas últimas 24 h."),
+    ] = False,
 ) -> None:
     """Submete o training job.
 
     Sem --yes: mostra o plano e, num terminal interativo, pede confirmação.
     Com --yes: exige --plan-hash igual ao do plano atual (o agente usa este modo).
+    Em cache miss: no terminal, espera o job de cache; com --json ou fora do terminal, inicia o
+    job de cache e responde `cache_pending` na hora. Repita o mesmo comando até o treino sair.
     """
-    from iu_ai_engineer.aws.submit import SubmitError
+    from iu_ai_engineer.aws.submit import CachePending, SubmitError, UploadRequired
 
     json_mode = bool(ctx.obj and ctx.obj.get("json"))
     spec = _load_spec(ctx, job)
     env = _plan_env(profile, region)
     with tracer.start_as_current_span("cli.submit.plan"):
-        plan = build_plan(spec, env, cli_bucket=bucket)
+        plan = build_plan(spec, env, cli_bucket=bucket, job_dir=job.resolve().parent)
     plan_data = plan.model_dump(mode="json")
 
     if not plan.ready:
@@ -429,9 +480,58 @@ def submit(
             typer.echo("Nada foi submetido.")
             raise typer.Exit(code=1)
 
+    # O agente não pode ficar minutos preso num comando (o harness corta por tempo).
+    wait_cache = not json_mode and sys.stdin.isatty()
     try:
         with tracer.start_as_current_span("cli.submit.run"):
-            result = _submit(spec, plan, job.resolve().parent, env)
+            result = _submit(
+                spec,
+                plan,
+                job.resolve().parent,
+                env,
+                wait_cache=wait_cache,
+                retry_cache=retry_cache,
+            )
+    except CachePending as pending:
+        from iu_ai_engineer.studio.links import studio_links
+
+        minutes = pending.elapsed_seconds / 60
+        what = "iniciado agora" if pending.started else f"rodando há {minutes:.0f} min"
+        _emit(
+            ctx,
+            {
+                "ok": True,
+                "submitted": False,
+                "status": "cache_pending",
+                "cache_job_name": pending.job_name,
+                "cache_started_now": pending.started,
+                "cache_elapsed_seconds": round(pending.elapsed_seconds),
+                "plan_hash": plan.hash,
+                "next": "Repita este mesmo comando em ~1 min: com o cache pronto, ele envia o "
+                "treino; enquanto o cache roda, responde cache_pending de novo.",
+                "studio": studio_links(
+                    pending.job_name, plan.tracking_bucket, profile, timeout=0.5
+                ),
+            },
+            f"O modelo não está no cache central: job de cache {pending.job_name} ({what}).\n"
+            "O treino ainda não foi enviado. Repita este comando em ~1 min para enviar o treino "
+            "quando o cache terminar.",
+        )
+        return
+    except UploadRequired as exc:
+        item = exc.item
+        _emit(
+            ctx,
+            {
+                "ok": False,
+                "error": "upload_required",
+                "detail": str(exc),
+                "dataset": item,
+                "command": f"iu-ai-engineer datasets upload {item['path']} --job {job}",
+            },
+            str(exc),
+        )
+        raise typer.Exit(code=1) from exc
     except SubmitError as exc:
         _emit(ctx, {"ok": False, "error": "submit_failed", "detail": str(exc)}, str(exc))
         raise typer.Exit(code=1) from exc
@@ -440,6 +540,9 @@ def submit(
     if result.cache_job_name:
         lines.append(f"  Cache: {result.cache_job_name}")
     lines.append(f"  Acompanhe com: iu-ai-engineer status {result.job_name} --watch")
+    from iu_ai_engineer.studio.links import studio_links
+
+    studio = studio_links(result.job_name, plan.tracking_bucket, profile, timeout=0.5)
     _emit(
         ctx,
         {
@@ -450,6 +553,7 @@ def submit(
             "plan_uri": result.plan_uri,
             "cache_job_name": result.cache_job_name,
             "plan_hash": plan.hash,
+            "studio": studio,
         },
         "\n".join(lines),
     )
@@ -592,6 +696,14 @@ def status(
         raise typer.Exit(code=1) from exc
 
     data: dict[str, Any] = {"ok": snap["status"] != "Failed", "job": snap}
+    if json_mode:
+        # Para o agente mandar o usuário ao studio com um link direto para este run.
+        import os
+
+        from iu_ai_engineer.studio.links import studio_links
+
+        studio_profile = profile or os.environ.get("AWS_PROFILE")
+        data["studio"] = studio_links(job_name, reader.bucket, studio_profile, timeout=0.5)
     lines = [] if watch and not json_mode else [_snapshot_text(snap)]
     if snap["status"] == "Failed":
         error = reader.read_json("error.json")
@@ -707,10 +819,193 @@ def teardown(ctx: typer.Context, endpoint: str) -> None:
     _not_implemented(ctx, "teardown", "F4")
 
 
+def _studio_session(profile: str | None, region: str | None) -> Any:
+    """Sessão boto3 do studio; os testes trocam por uma falsa."""
+    import boto3
+
+    return boto3.Session(profile_name=profile, region_name=region)
+
+
 @app.command()
-def studio(ctx: typer.Context) -> None:
-    """Sobe a UI local (studio) e abre o navegador."""
-    _not_implemented(ctx, "studio", "F3")
+def studio(
+    ctx: typer.Context,
+    bucket: Annotated[
+        str | None, typer.Option(help="Bucket de tracking (padrão: IU_AI_ENGINEER_TRACKING_BUCKET)")
+    ] = None,
+    port: Annotated[int, typer.Option(help="Porta da UI.")] = 7860,
+    host: Annotated[str, typer.Option(help="Endereço da UI (só local por padrão).")] = "127.0.0.1",
+    interval: Annotated[float, typer.Option(help="Segundos entre sincronizações com o S3.")] = 15.0,
+    no_browser: Annotated[bool, typer.Option("--no-browser", help="Não abre o navegador.")] = False,
+    no_mlflow: Annotated[
+        bool, typer.Option("--no-mlflow", help="Sem a aba MLflow (a UI do MLflow embutida).")
+    ] = False,
+    sync_only: Annotated[
+        bool, typer.Option("--sync-only", help="Só sincroniza o S3 com o MLflow local e sai.")
+    ] = False,
+    offline: Annotated[
+        bool, typer.Option("--offline", help="Só mostra o que já está no MLflow local, sem AWS.")
+    ] = False,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check", help="Só diz se o studio está aberto e devolve os links (para o agente)."
+        ),
+    ] = False,
+    job: Annotated[
+        str | None, typer.Option("--job", help="Com --check: link direto para este job.")
+    ] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Studio local: sincroniza os runs do S3 num MLflow local e abre a UI no navegador."""
+    import os
+
+    from rich.console import Console
+
+    console = Console(stderr=True)
+    # Spinner e barra só no terminal interativo; com --json ou saída redirecionada, nada disso.
+    show = not (ctx.obj and ctx.obj.get("json")) and console.is_terminal
+
+    bucket = bucket or os.environ.get("IU_AI_ENGINEER_TRACKING_BUCKET")
+    if check:
+        from iu_ai_engineer.studio.links import studio_links
+
+        links = studio_links(job, bucket, profile or os.environ.get("AWS_PROFILE"), host, port)
+        if links["running"]:
+            human = f"Studio aberto em {links['url']}"
+            if job:
+                human += f"\nRun: {links['run_url']}\nMLflow: {links['mlflow_url']}"
+        else:
+            human = f"O studio não está aberto. Para abrir: {links['start_command']}"
+            if not bucket:
+                human += " (falta o bucket: --bucket ou IU_AI_ENGINEER_TRACKING_BUCKET)"
+        _emit(ctx, {"ok": True, "studio": links, "bucket_known": bool(bucket)}, human)
+        return
+    if not bucket and not offline:
+        _emit(
+            ctx,
+            {"ok": False, "error": "bucket_required"},
+            "Informe o bucket de tracking com --bucket ou IU_AI_ENGINEER_TRACKING_BUCKET "
+            "(ou use --offline para ver só o que já foi sincronizado).",
+        )
+        raise typer.Exit(code=1)
+
+    # Etapas empilhadas no terminal, como no `size`: cada uma ganha ✓ e o tempo ao terminar.
+    with _steps(console, show) as step:
+        step("Preparando o studio (MLflow local)")
+        from iu_ai_engineer.studio.store import RunStore
+
+        store = RunStore()
+    sync = None
+    if not offline:
+        from iu_ai_engineer.studio.sync import StudioSync
+
+        sync = StudioSync(store, _studio_session(profile, region), bucket)
+        if not show and not (ctx.obj and ctx.obj.get("json")):
+            typer.echo(f"Sincronizando s3://{bucket}/runs/ com o MLflow local...", err=True)
+        with _steps(console, show) as step:
+            step("Listando os runs no bucket de tracking")
+            results = sync.sync_all(
+                progress=lambda done, total, name: (
+                    step(f"Sincronizando os runs: {name}", done, total) if name else None
+                )
+            )
+        if sync_only:
+            counts: dict[str, int] = {}
+            for r in results:
+                counts[r.action] = counts.get(r.action, 0) + 1
+            lines = [f"{len(results)} run(s) em s3://{bucket}/runs/ · MLflow em {store.uri}"]
+            for r in results:
+                extra = f" ({r.new_lines} linhas novas)" if r.new_lines else ""
+                err = f": {r.error}" if r.error else ""
+                lines.append(f"  {r.action:<10} {r.job_name}  {r.status or ''}{extra}{err}")
+            ok = not any(r.action == "erro" for r in results)
+            _emit(
+                ctx,
+                {
+                    "ok": ok,
+                    "bucket": bucket,
+                    "tracking_uri": store.uri,
+                    "counts": counts,
+                    "runs": [r.to_dict() for r in results],
+                },
+                "\n".join(lines),
+            )
+            if not ok:
+                raise typer.Exit(code=1)
+            return
+    elif sync_only:
+        _emit(ctx, {"ok": False, "error": "offline_sync"}, "--sync-only não combina com --offline.")
+        raise typer.Exit(code=1)
+
+    import threading
+
+    with _steps(console, show) as step:
+        step("Abrindo a interface")
+        from iu_ai_engineer.studio.app import build_app
+        from iu_ai_engineer.studio.server import MLFLOW_PREFIX, build_asgi, serve
+
+        demo = build_app(store, sync, mlflow_path=None if no_mlflow else MLFLOW_PREFIX)
+        asgi = build_asgi(
+            demo,
+            store.uri,
+            (store.home / "mlartifacts").as_uri(),
+            with_mlflow=not no_mlflow,
+            info={"bucket": bucket, "tracking_uri": store.uri, "offline": offline},
+        )
+    stop = threading.Event()
+    if sync is not None:  # a primeira sincronização já foi feita acima
+        threading.Thread(target=sync.run_forever, args=(interval, stop, True), daemon=True).start()
+    typer.echo(f"Studio em http://{host}:{port} (Ctrl+C para sair)", err=True)
+    try:
+        serve(asgi, host, port, not no_browser)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+
+
+@contextmanager
+def _steps(console: Any, show: bool) -> Iterator[Callable[..., None]]:
+    """Etapas de um comando lento, empilhadas no terminal: `step(texto, feitos, total)`.
+
+    Cada etapa concluída fica numa linha com ✓ e o tempo que levou; a etapa atual tem spinner
+    (e barra, quando há total). Chamadas seguidas com o mesmo prefixo antes de ":" (ex.:
+    "Consultando preços: ml.g5.xlarge") são uma etapa só. Só no terminal interativo.
+    """
+    if not show:
+        yield lambda label, done=None, total=None, count=True: None
+        return
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+
+    columns = (SpinnerColumn(), TextColumn("{task.description}"), BarColumn(), TimeElapsedColumn())
+    current: dict[str, Any] = {}
+
+    def close(bar: Any) -> None:
+        if not current:
+            return
+        took = time.monotonic() - current["start"]
+        count = f" {current['total']}/{current['total']}" if current.get("total") else ""
+        bar.console.print(f"[green]✓[/] {current['key']}{count} [dim]{took:.1f}s[/]")
+
+    with Progress(*columns, console=console, transient=True) as bar:
+        task = bar.add_task("", total=None)
+
+        def step(
+            label: str, done: int | None = None, total: int | None = None, count: bool = True
+        ) -> None:
+            key = label.split(":", 1)[0]
+            if current.get("key") != key:
+                close(bar)
+                current.clear()
+                current.update(key=key, start=time.monotonic())
+            current["total"] = total
+            show_count = count and total and done is not None
+            text = f"{label} ({done + 1}/{total})" if show_count else label
+            bar.update(task, description=text, completed=done or 0, total=total)
+
+        yield step  # se a etapa falhar, a exceção sobe daqui e ela não ganha o ✓
+        close(bar)
 
 
 @app.command()
@@ -820,6 +1115,73 @@ def _run_cache(**kwargs: Any) -> str:
 
 def _gib(value: int | None) -> str:
     return "n/d" if value is None else f"{value / 1024**3:.2f} GiB"
+
+
+@datasets_app.command("upload")
+def datasets_upload(
+    ctx: typer.Context,
+    path: Annotated[Path, typer.Argument(help="Arquivo local (.jsonl)")],
+    job: Annotated[
+        Path, typer.Option("--job", help="job.yaml de onde vêm o projeto e o bucket")
+    ] = Path("job.yaml"),
+    project: Annotated[str | None, typer.Option(help="Projeto (padrão: o do job.yaml)")] = None,
+    bucket: Annotated[str | None, typer.Option(help="Bucket de tracking")] = None,
+    profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
+    region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
+) -> None:
+    """Envia um dataset local para s3://<bucket>/datasets/<projeto>/<hash>/ (o submit reaproveita).
+
+    Útil para arquivos grandes: rode no seu terminal antes do submit. O endereço leva o hash do
+    conteúdo, então o mesmo arquivo nunca sobe duas vezes e o submit encontra o envio.
+    """
+    import os
+
+    from rich.console import Console
+
+    from iu_ai_engineer.core import datasets
+    from iu_ai_engineer.core.policies import resolve_tracking_bucket
+
+    spec = _load_spec(ctx, job) if job.exists() else None
+    project = project or (spec.project if spec else None)
+    if spec is not None:
+        bucket = resolve_tracking_bucket(spec, bucket)
+    bucket = bucket or os.environ.get("IU_AI_ENGINEER_TRACKING_BUCKET")
+    if not project or not bucket:
+        missing = "o projeto (--project)" if not project else "o bucket (--bucket)"
+        _emit(ctx, {"ok": False, "error": "missing_option"}, f"Informe {missing} ou o --job.")
+        raise typer.Exit(code=1)
+
+    console = Console(stderr=True)
+    show = not (ctx.obj and ctx.obj.get("json")) and console.is_terminal
+    with _steps(console, show) as step:
+        step("Calculando o hash do arquivo")
+        found = datasets.describe("train_data", str(path), None, project, bucket)
+        if not isinstance(found, str):
+            name, total_mb = path.name, max(1, round(found.bytes / 1024**2))
+            step(f"Enviando {name}: 0/{total_mb} MB", 0, total_mb, count=False)
+
+            def progress(sent: int, total: int) -> None:
+                done = round(sent / 1024**2)
+                step(f"Enviando {name}: {done}/{total_mb} MB", done, total_mb, count=False)
+
+            s3 = _plan_env(profile, region).boto_session.client("s3")
+            uploaded = datasets.upload(found.to_dict(), s3, progress)
+    if isinstance(found, str):
+        _emit(ctx, {"ok": False, "error": "dataset_not_found", "detail": found}, found)
+        raise typer.Exit(code=1)
+    note = "enviado" if uploaded else "já estava no bucket (nada enviado)"
+    _emit(
+        ctx,
+        {
+            "ok": True,
+            "s3_uri": found.s3_uri,
+            "uploaded": uploaded,
+            "bytes": found.bytes,
+            "sha256": found.sha256,
+            "next": "O submit encontra este envio e não sobe o arquivo de novo.",
+        },
+        f"{found.s3_uri} ({note}). O submit reaproveita este envio.",
+    )
 
 
 @models_app.command("cache")

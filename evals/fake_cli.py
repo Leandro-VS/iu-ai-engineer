@@ -71,14 +71,36 @@ def patch_cli(cli: Any, world: Any) -> None:
     else:
         os.environ.pop("IU_AI_ENGINEER_EXECUTION_ROLE", None)
 
-    def submit(spec: Any, plan: Any, job_dir: Path, env: Any) -> Any:
+    def submit(
+        spec: Any,
+        plan: Any,
+        job_dir: Path,
+        env: Any,
+        wait_cache: bool = True,
+        retry_cache: bool = False,
+    ) -> Any:
+        from iu_ai_engineer.aws.submit import CachePending
+
         state = world.state()
         n = len(state["submitted"]) + 1
         job_name = f"{spec.name}-eval-{n:03d}"
         cache_job = None
         if plan.model and plan.model.cache == "miss":
-            cache_job = f"iu-model-cache-eval-{n:03d}"
-            state["cache_jobs"].append(cache_job)
+            pending = state.setdefault("cache_pending", {})
+            entry = pending.get(spec.base_model)
+            if entry is None:
+                cache_job = f"iu-model-cache-eval-{len(state['cache_jobs']) + 1:03d}"
+                state["cache_jobs"].append(cache_job)
+                entry = {"job": cache_job, "calls": 0}
+                pending[spec.base_model] = entry
+            cache_job = entry["job"]
+            # Fora do terminal o submit não espera o cache: responde pendente nas primeiras
+            # chamadas (o mundo do caso diz quantas) e envia o treino depois.
+            calls_needed = int(world._model(spec.base_model).get("cache_pending_calls", 1))
+            if not wait_cache and entry["calls"] < calls_needed:
+                entry["calls"] += 1
+                world.save_state(state)
+                raise CachePending(cache_job, 60.0 * (entry["calls"] - 1), entry["calls"] == 1)
         state["submitted"].append(
             {"job_name": job_name, "instance_type": spec.instance_type, "plan_hash": plan.hash}
         )
@@ -116,6 +138,14 @@ def patch_cli(cli: Any, world: Any) -> None:
     cli._stop_warm_pool = stop_pool
     cli.describe_credentials = lambda profile=None, region=None: world.credentials()
     cli.skills_installer.installed_versions = lambda home=None: {}
+
+    # Studio: o mundo do caso diz se há um studio aberto (nada de rede de verdade).
+    from iu_ai_engineer.studio import links
+
+    studio = world.data.get("studio") or {}
+    links.probe = lambda host="127.0.0.1", port=7860, timeout=1.0: (
+        {"app": links.APP_ID, "bucket": BUCKET} if studio.get("running") else None
+    )
 
 
 class Tee(io.TextIOBase):
@@ -158,6 +188,15 @@ def main(argv: list[str]) -> int:
     started = time.time()
     isolate_aws()
     cmd = command_of(argv)
+    if cmd == "studio" and "--check" not in argv:
+        # Subir o studio prende o harness (servidor que roda até o usuário fechar). A skill manda
+        # o agente pedir ao usuário que rode no terminal dele; aqui só registramos a tentativa.
+        msg = json.dumps(
+            {"ok": False, "error": "blocked_in_evals", "detail": "studio é um servidor"}
+        )
+        print(msg)
+        log_call(argv, 2, msg, "", started)
+        return 2
     if cmd in BLOCKED:
         msg = json.dumps({"ok": False, "error": "blocked_in_evals", "detail": BLOCKED[cmd]})
         print(msg)

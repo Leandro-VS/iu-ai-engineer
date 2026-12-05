@@ -39,7 +39,7 @@ def test_defaults_and_tags():
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("train_data", "/local/train.jsonl"),
+        ("train_data", "https://exemplo.com/train.jsonl"),  # local é aceito; outra URI não
         ("instance_type", "g5.xlarge"),
         ("name", "nome com espaço"),
         ("task", "dpo"),
