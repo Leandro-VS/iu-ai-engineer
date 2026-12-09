@@ -82,7 +82,7 @@ no MLflow, o botão de tema da própria UI (a escolha fica salva no navegador).
 O assistente de IA do MLflow (chat que roda comandos na máquina) fica desligado no studio: a API
 dele responde 404 e o botão e o painel não aparecem.
 
-## Estado atual (F3 concluída)
+## Estado atual (F3 concluída; F4 adiada)
 
 | Comando | Estado |
 | --- | --- |
@@ -92,7 +92,7 @@ dele responde 404 e o botão e o painel não aparecem.
 | `init`, `set`, `estimate`, `submit`, `status`, `logs`, `metrics`, `models cache`, `models list`, `warm-pool` | Funciona (F1) |
 | `size`, `images resolve`, `images list`, `docs search`, `docs show`, `docs sources` | Funciona (F2) |
 | `studio`, `datasets upload` | Funciona (F3, validada na conta de teste) |
-| `deploy`, `invoke`, `teardown` | F4 |
+| `deploy`, `invoke`, `teardown` | Adiado: a F4 será feita na conta da empresa (implementação de referência no branch `f4-playground-conta-teste`) |
 
 O módulo de tracking (`src/iu_ai_engineer/tracking/`) já grava métricas no S3 seguindo o
 contrato do design e tem um callback para o Hugging Face Trainer. O cache central de modelos

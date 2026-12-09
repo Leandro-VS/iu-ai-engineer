@@ -128,7 +128,7 @@ mostra antes de pedir o ok e, na F3/F5, a revisão do studio.
 2. Na F3, o studio lista os jobs pelas tags, ingere os chunks do S3 num MLflow local e mostra
    métricas ao vivo, logs e comparação de runs.
 
-**4. Testar o modelo**
+**4. Testar o modelo** (F4 adiada para a conta da empresa; ver "Playground (F4, adiada)")
 
 1. O core sobe um endpoint com imagem de inferência nativa e TTL (padrão: 1 h de inatividade; máximo: 8 h de vida).
 2. O playground envia prompts com `invoke_endpoint`; cada prompt e resposta é registrado no run.
@@ -408,6 +408,31 @@ responde `upload_required` com o comando `iu-ai-engineer datasets upload <arquiv
 que o usuário roda no terminal (com barra de progresso). Não pede permissão nova: o `s3:PutObject`
 no bucket de tracking já existe.
 
+## Playground (F4, adiada)
+
+**Adiada em 09/12/2026.** O deploy do endpoint de teste só será implementado na conta da empresa,
+onde ele terá que ser feito de outro jeito (IaC, pipeline ou plataforma interna, com SCPs, VPC e
+imagens aprovadas). A implementação feita para a conta de teste, não validada na AWS, está no
+branch `f4-playground-conta-teste` como referência.
+
+Decisões que valem para a versão da empresa:
+- **Arquitetura:** endpoint de inference components com o container LMI (vLLM): o modelo base sai
+  do cache central no S3 e o adapter do treino (`model.tar.gz`) entra como inference component
+  adapter em cima dele.
+- **Comparação lado a lado só para adapters (LoRA/QLoRA):** o mesmo endpoint responde com e sem o
+  adapter, sem custo extra. Modelo inteiro (full FT) mostra só o treinado: comparar dobraria o
+  custo.
+- **Mesmo fluxo do submit:** plano com hash e `--yes --plan-hash`; o agente não trava
+  (`deploy_pending`, repete o comando).
+- **Nenhum endpoint sem limpeza garantida:** TTL de 1 h sem uso ou 8 h de vida. Na referência, o
+  reaper é uma Lambda instalada por admin e o `deploy` recusa sem ela; na empresa, o mecanismo
+  será definido com a governança.
+- **Uso:** `invoke` e aba Playground no studio; cada prompt vira um trace no run do MLflow.
+
+O que é específico da conta de teste (criação via boto3 com as credenciais do usuário e o reaper
+instalado pelo CLI) e o que levantar na empresa: `TODO.md` → "F4 · Endpoint e reaper na conta da
+empresa".
+
 ## Camada do agente
 
 | Harness | Onde ficam as skills globais | Status |
@@ -473,6 +498,9 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Studio | Runs descobertos pelo prefixo `runs/` do bucket; cursor dos chunks numa tag do run; runs finalizados não são relidos | Decidido (F3) |
 | Studio | mlflow e gradio nas dependências do pacote (instalação única), importados só pelo `studio` | Decidido (F3) |
 | Teste | TTL 1 h de inatividade, 8 h no máximo | Decidido |
+| Teste | Endpoint de inference components com LMI: base do cache central + adapter do treino | Decidido (F4, referência no branch) |
+| Teste | Comparação lado a lado com o modelo base só para adapters (LoRA/QLoRA) | Decidido (F4) |
+| Teste | Deploy do endpoint implementado só na conta da empresa (criação e limpeza conforme a governança) | Decidido (09/12/2026) |
 | Teste | Qualquer usuário do projeto; controle pelas permissões da AWS CLI | Decidido |
 | Distribuição | Nome `iu-ai-engineer`; publicação manual | Decidido |
 | Distribuição | Harnesses: Claude Code, Devin CLI e OpenCode | Decidido |
@@ -498,11 +526,12 @@ flowchart TB
   G2{{"Gate: evals no Claude Code + Sonnet (63/63) e QLoRA real"}}
   F3["F3 · Studio (leitura) (concluída)<br/>jobs, métricas ao vivo, logs, comparação de runs"]
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
-  F4["F4 · Playground<br/>endpoint com TTL, reaper, chat de teste"]
+  F4["F4 · Playground (adiada para a conta da empresa)<br/>referência no branch f4-playground-conta-teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
   F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
   F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
-  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F4 --> G4 --> F5 --> F6
+  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F5 --> F6
+  G3 -.-> F4 --> G4
 ```
 
 **F6 · ML clássico (decidido em 04/12/2026: última fase).** Treino de modelos clássicos e
@@ -528,7 +557,8 @@ caminho.
 | Risco | Mitigação |
 | --- | --- |
 | Usuários sem saber configurar credenciais | `doctor` + skill `aws-auth` |
-| Endpoint esquecido ligado | TTL obrigatório + reaper na AWS |
+| Endpoint esquecido ligado | TTL obrigatório + reaper na AWS (referência); na empresa, mecanismo a definir com a governança |
+| Deploy do endpoint barrado na conta da empresa (SCP, IaC obrigatório) | F4 feita na própria conta da empresa, com o deploy num backend trocável |
 | Quota de GPU insuficiente | `doctor`/`validate` checam quota; dimensionamento marca instâncias sem quota (F2) |
 | Falta de memória na GPU durante o treino | Estimativa de memória no plano e na skill (F2) |
 | Agente gerar código v2 ou imagem inventada | Catálogo de imagens no plano, `docs search` com o SDK v3 e o guia de migração |

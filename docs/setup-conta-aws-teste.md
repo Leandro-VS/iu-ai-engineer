@@ -103,6 +103,11 @@ dataset local (`submit` e `datasets upload`) e o link direto do studio usam perm
 existiam (`sagemaker:*` e o bucket de tracking). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
 um CLI simulado: nenhum dos dois chama a AWS.
 
+F4 (adiada para a conta da empresa): nada a configurar aqui. A implementação de referência no
+branch `f4-playground-conta-teste` pede a permissão `ReaperCheck` (`lambda:GetFunction` e
+`events:DescribeRule`, só leitura) e a instalação do reaper por um admin; o porquê está em
+`TODO.md` → "F4 · Endpoint e reaper na conta da empresa".
+
 *IAM* → *Roles* → *Create role* → *AWS account* → *This account* → anexe
 `iu-ai-engineer-data-scientist` → nome `iu-data-scientist`.
 

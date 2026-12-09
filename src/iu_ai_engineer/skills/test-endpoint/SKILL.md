@@ -30,5 +30,13 @@ description: Use quando o usuário quiser testar um modelo treinado com o iu-ai-
    Os prompts e respostas ficam registrados no run do MLflow local.
 4. `iu-ai-engineer --json teardown <endpoint>` ao terminar.
 
-TODO(F4): definir o container de inferência (LMI/vLLM nativo) e se o adapter LoRA é
-mesclado ao modelo ou carregado no endpoint.
+## Situação atual
+
+Ainda não implementado: `deploy`, `invoke` e `teardown` respondem `not_implemented` (fase F4,
+adiada para a conta da empresa). Se o usuário pedir para testar o modelo:
+- explique que o teste num endpoint ainda não está disponível no iu-ai-engineer;
+- **não crie endpoint por outro caminho** (boto3, AWS CLI, SDK, console): sem o TTL e o reaper,
+  um endpoint esquecido cobraria GPU sem parar;
+- o modelo treinado fica no S3 (`ModelArtifacts` do job; o studio mostra onde).
+
+TODO(F4): implementação de referência (conta de teste) no branch `f4-playground-conta-teste`.
