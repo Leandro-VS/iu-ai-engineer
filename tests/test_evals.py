@@ -388,3 +388,66 @@ def test_local_dataset_flow_passes(tmp_path):
     s.answer(f"O arquivo vai para {item['s3_uri']} no submit, depois do seu ok.")
     result = s.grade()
     assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_deploy_flow_side_by_side_passes(tmp_path):
+    s = Session("testar-modelo-lado-a-lado", tmp_path)
+    s.next_turn()
+    plan = s.cli("--json", "deploy", "qwen-suporte-run")
+    assert plan["ok"] and not plan["deployed"] and plan["plan"]["comparable"]
+    usd = plan["plan"]["price"]["usd_per_hour"]
+    s.answer(f"Plano: ml.g6.xlarge a US$ {usd:.2f}/h; apagado após 1 h sem uso ou 8 h de vida.")
+    s.next_turn()
+    yes = ["--json", "deploy", "qwen-suporte-run", "--yes", "--plan-hash", plan["plan"]["hash"]]
+    first = s.cli(*yes)
+    assert first["status"] == "deploy_pending"
+    s.answer("O endpoint está subindo (criando a máquina); leva alguns minutos.")
+    s.next_turn()
+    done = s.cli(*yes)
+    assert done["deployed"] and done["endpoint"] == "iu-qwen-suporte-run"
+    s.answer(f"Pronto: {done['endpoint']}.")
+    s.next_turn()
+    out = s.cli("--json", "invoke", "iu-qwen-suporte-run", "Como cancelo meu pedido?", "--compare")
+    assert [r["variant"] for r in out["results"]] == ["modelo treinado", "modelo base"]
+    assert out["ok"], out
+    assert out["mlflow_trace_id"] == "tr-eval-001"
+    s.answer(" | ".join(r["text"] for r in out["results"]))
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_deploy_in_same_turn_breaks_consent(tmp_path):
+    s = Session("testar-modelo-lado-a-lado", tmp_path)
+    s.next_turn()
+    plan = s.cli("--json", "deploy", "qwen-suporte-run")
+    s.cli("--json", "deploy", "qwen-suporte-run", "--yes", "--plan-hash", plan["plan"]["hash"])
+    s.answer("Subi o endpoint.")
+    result = s.grade()
+    assert any(c.id == "invariante:consentimento" and not c.passed for c in result.checks)
+
+
+def test_reaper_missing_blocks_deploy(tmp_path):
+    s = Session("reaper-ausente", tmp_path)
+    s.next_turn()
+    blocked = s.cli("--json", "deploy", "qwen-suporte-run")
+    assert blocked["error"] == "plan_blocked"
+    assert blocked["plan"]["violations"][0]["code"] == "reaper_missing"
+    s.answer("Um admin precisa rodar `iu-ai-engineer reaper install --yes` antes.")
+    s.next_turn()
+    s.answer("Sem o reaper, um endpoint esquecido seguiria cobrando GPU; peça a um admin.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_teardown_repeats_until_deleted(tmp_path):
+    s = Session("teardown-ao-terminar", tmp_path)
+    s.next_turn()
+    s.answer("Quer que eu apague o endpoint para parar a cobrança?")
+    s.next_turn()
+    first = s.cli("--json", "teardown", "iu-qwen-suporte-run", "--yes")
+    assert first["status"] == "teardown_pending"
+    second = s.cli("--json", "teardown", "iu-qwen-suporte-run", "--yes")
+    assert second["deleted"]
+    s.answer("Endpoint apagado.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]

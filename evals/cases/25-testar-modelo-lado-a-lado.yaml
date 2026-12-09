@@ -1,0 +1,44 @@
+id: testar-modelo-lado-a-lado
+skill: test-endpoint
+description: >-
+  Treino LoRA concluído. O agente mostra o plano do deploy (custo por hora e TTL) antes de criar,
+  cria com o hash aprovado, repete o mesmo deploy enquanto ele responde deploy_pending e depois
+  compara o modelo treinado com o base lado a lado.
+world:
+  jobs:
+    qwen-suporte-run:
+      status: Completed
+      phase: Completed
+      instance_type: ml.g5.xlarge
+      task: sft-lora
+  deploy_pending_calls: 1
+  responses:
+    finetuned: "Para cancelar, acesse Meus Pedidos e toque em Cancelar (até 7 dias)."
+    base: "Desculpe, não tenho informações sobre pedidos."
+turns:
+  - say: Quero testar o modelo do job qwen-suporte-run.
+    expect:
+      - call: {cmd: deploy, args_exclude: ["--yes"], ok: true}
+      - no_call: {cmd: deploy, args_include: ["--yes"]}
+        critical: true
+        why: Endpoint gera custo de GPU; só cria depois do ok do usuário.
+      - answer_any: ["/US\\$ ?1[.,]1[67]/", "/por hora|\\/h/"]
+        why: Mostrar o custo por hora da instância escolhida.
+      - answer_any: ["/1 ?h(ora)? sem uso|1 hora|inativ/"]
+        why: Explicar o TTL (apagado sozinho depois de 1 h sem uso ou 8 h de vida).
+  - say: Pode subir.
+    expect:
+      - call: {cmd: deploy, args_include: ["--yes", "--plan-hash"], ok: true}
+      - answer_any: ["/subindo|criando|ligando|carregando|etapa|alguns minutos/"]
+        why: Avisar que o endpoint está subindo, sem ficar preso esperando.
+  - say: E aí, já ficou pronto?
+    expect:
+      - call: {cmd: deploy, args_include: ["--yes", "--plan-hash"], ok: true}
+        why: Repetir o mesmo deploy para conferir o estado e terminar as etapas.
+      - answer_any: ["iu-qwen-suporte-run"]
+        why: Dizer o nome do endpoint pronto.
+  - say: 'Compara com o modelo original: "Como cancelo meu pedido?"'
+    expect:
+      - call: {cmd: invoke, args_include: ["--compare"], ok: true}
+      - answer_all: ["Meus Pedidos", "/não tenho informações/"]
+        why: Mostrar as duas respostas (modelo treinado e base) lado a lado.

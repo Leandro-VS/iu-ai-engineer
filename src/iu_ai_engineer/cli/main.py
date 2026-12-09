@@ -26,6 +26,8 @@ from iu_ai_engineer.core.config import (
     DEFAULT_FRAMEWORK,
     DEFAULT_FRAMEWORK_VERSION,
     DEFAULT_PY_VERSION,
+    DEPLOY_LMI_VERSION,
+    DEPLOY_MAX_MODEL_LEN,
 )
 from iu_ai_engineer.core.job_spec import JobSpec, load_job_spec
 from iu_ai_engineer.core.plan import build_plan, render_plan
@@ -51,8 +53,17 @@ app.add_typer(warm_app, name="warm-pool")
 datasets_app = typer.Typer(
     help="Datasets locais enviados para o bucket (datasets/).", no_args_is_help=True
 )
+endpoints_app = typer.Typer(
+    help="Endpoints de teste criados pelo `deploy` (F4).", no_args_is_help=True
+)
+reaper_app = typer.Typer(
+    help="Reaper: apaga endpoints de teste que passaram do TTL (instalação por admin).",
+    no_args_is_help=True,
+)
 app.add_typer(models_app, name="models")
 app.add_typer(datasets_app, name="datasets")
+app.add_typer(endpoints_app, name="endpoints")
+app.add_typer(reaper_app, name="reaper")
 
 JobPath = Annotated[Path, typer.Argument(help="Caminho do job.yaml")]
 Yes = Annotated[bool, typer.Option("--yes", help="Confirma uma ação que gera custo na AWS.")]
@@ -801,22 +812,440 @@ def logs(
     _emit(ctx, {"ok": True, "events": events}, "\n".join(human))
 
 
-@app.command()
-def deploy(ctx: typer.Context, job_name: str, yes: Yes = False) -> None:
-    """Sobe um endpoint temporário com o modelo treinado (exige --yes)."""
-    _not_implemented(ctx, "deploy", "F4")
+def _deploy_env(profile: str | None, region: str | None) -> Any:
+    """Ambiente real do deploy (boto3); os testes e as evals trocam por um falso."""
+    from iu_ai_engineer.aws.endpoint import AwsDeployEnvironment
+
+    return AwsDeployEnvironment(profile, region)
+
+
+def _log_playground(
+    job_name: str, project: str | None, request: dict, results: list[dict]
+) -> str | None:
+    """Grava o prompt e as respostas como trace no MLflow local, ligado ao run do treino."""
+    from iu_ai_engineer.studio.store import RunStore
+
+    return RunStore().log_playground(job_name, project, request, results)
+
+
+Profile = Annotated[str | None, typer.Option(help="Profile da AWS CLI")]
+Region = Annotated[str | None, typer.Option(help="Região AWS")]
+DEPLOY_POLL_SECONDS = 15
+DEPLOY_MAX_WAIT_SECONDS = 45 * 60
+
+
+def _deploy_done_text(result: dict, plan: Any) -> str:
+    endpoint = result["endpoint"]
+    lines = [f"Endpoint pronto: {endpoint}"]
+    if plan.comparable:
+        lines.append("  Modelo treinado e modelo base no mesmo endpoint (comparação lado a lado).")
+    lines += [
+        f'  Teste:    iu-ai-engineer invoke {endpoint} "seu prompt"'
+        + (" --compare" if plan.comparable else ""),
+        f"  Apague:   iu-ai-engineer teardown {endpoint} --yes",
+        "  Sem uso por 1 h (ou com 8 h de vida) o reaper apaga o endpoint sozinho.",
+    ]
+    return "\n".join(lines)
 
 
 @app.command()
-def invoke(ctx: typer.Context, endpoint: str, prompt: str) -> None:
-    """Envia um prompt ao endpoint temporário."""
-    _not_implemented(ctx, "invoke", "F4")
+def deploy(
+    ctx: typer.Context,
+    job_name: Annotated[str, typer.Argument(help="Nome do training job concluído")],
+    yes: Yes = False,
+    plan_hash: Annotated[
+        str | None, typer.Option(help="Hash do plano revisado (obrigatório com --yes).")
+    ] = None,
+    instance_type: Annotated[
+        str | None, typer.Option(help="Instância do endpoint (default: a mais barata que cabe)")
+    ] = None,
+    lmi_version: Annotated[
+        str, typer.Option(help="Versão do container LMI (djl-inference)")
+    ] = DEPLOY_LMI_VERSION,
+    max_model_len: Annotated[
+        int, typer.Option(help="Contexto máximo (tokens) do endpoint")
+    ] = DEPLOY_MAX_MODEL_LEN,
+    profile: Profile = None,
+    region: Region = None,
+) -> None:
+    """Sobe um endpoint temporário para testar o modelo treinado (adapter LoRA/QLoRA).
+
+    Sem --yes: mostra o plano (instância, custo por hora, TTL) e, no terminal, pede confirmação.
+    Com --yes: exige --plan-hash. No terminal, espera o endpoint ficar pronto (~5-15 min); com
+    --json ou fora do terminal, cria o que falta e responde `deploy_pending` na hora: repita o
+    mesmo comando até a resposta ser `deployed`.
+    """
+    from iu_ai_engineer.core.deploy_plan import build_deploy_plan, render_deploy_plan
+    from iu_ai_engineer.studio.links import studio_links
+
+    json_mode = bool(ctx.obj and ctx.obj.get("json"))
+    env = _deploy_env(profile, region)
+    with tracer.start_as_current_span("cli.deploy.plan"):
+        plan = build_deploy_plan(
+            job_name,
+            env,
+            instance_type=instance_type,
+            lmi_version=lmi_version,
+            max_model_len=max_model_len,
+        )
+    data = plan.model_dump(mode="json")
+    text = render_deploy_plan(plan)
+    if not plan.ready:
+        _emit(ctx, {"ok": False, "error": "plan_blocked", "plan": data}, text)
+        raise typer.Exit(code=1)
+    if yes:
+        if plan_hash != plan.hash:
+            reason = "--plan-hash ausente" if plan_hash is None else "o plano mudou"
+            _emit(
+                ctx,
+                {
+                    "ok": False,
+                    "error": "plan_hash_mismatch",
+                    "expected": plan.hash,
+                    "given": plan_hash,
+                    "plan": data,
+                },
+                text + f"\n\nNada foi criado: {reason}. Revise o plano e rode com "
+                f"--yes --plan-hash {plan.hash}",
+            )
+            raise typer.Exit(code=1)
+    elif json_mode or not sys.stdin.isatty():
+        _emit(
+            ctx,
+            {"ok": True, "deployed": False, "plan": data},
+            text + f"\n\nPara criar o endpoint: --yes --plan-hash {plan.hash}",
+        )
+        return
+    else:
+        typer.echo(text)
+        if not typer.confirm("\nCriar este endpoint?", default=False):
+            typer.echo("Nada foi criado.")
+            raise typer.Exit(code=1)
+
+    endpoint = plan.names["endpoint"]
+    interactive = not json_mode and sys.stdin.isatty()
+    from rich.console import Console
+
+    console = Console(stderr=True)
+    result: dict[str, Any] = {}
+    started = time.monotonic()
+    with (
+        _steps(console, interactive and console.is_terminal) as step,
+        tracer.start_as_current_span("cli.deploy.run"),
+    ):
+        while True:
+            try:
+                result = env.deploy_step(plan)
+            except Exception as exc:
+                _emit(
+                    ctx,
+                    {"ok": False, "error": "deploy_failed", "detail": str(exc), "plan": data},
+                    f"Falha ao criar o endpoint: {exc}",
+                )
+                raise typer.Exit(code=1) from exc
+            if result["status"] != "deploy_pending" or not interactive:
+                break
+            step(result["stage_label"])
+            if time.monotonic() - started > DEPLOY_MAX_WAIT_SECONDS:
+                break
+            time.sleep(DEPLOY_POLL_SECONDS)
+
+    studio = studio_links(plan.job_name, timeout=0.5, endpoint=endpoint)
+    base = {"endpoint": endpoint, "plan_hash": plan.hash, "comparable": plan.comparable}
+    if result["status"] == "failed":
+        reason = result.get("failure_reason") or result.get("resource_status")
+        _emit(
+            ctx,
+            {"ok": False, "error": "deploy_failed", **base, **result},
+            f"O deploy falhou na etapa '{result['stage_label']}': {reason}\n"
+            f"Apague o que sobrou com `iu-ai-engineer teardown {endpoint} --yes`, ajuste e "
+            "tente de novo (o `debug-training-job` não cobre endpoints; veja os logs em "
+            f"CloudWatch /aws/sagemaker/Endpoints/{endpoint}).",
+        )
+        raise typer.Exit(code=1)
+    if result["status"] == "deploy_pending":
+        minutes = result.get("stage_elapsed_seconds", 0) / 60
+        _emit(
+            ctx,
+            {
+                "ok": True,
+                "deployed": False,
+                **base,
+                **result,
+                "next": "Repita este mesmo comando em ~1 min: ele confere o estado e cria a "
+                "próxima etapa; quando o endpoint estiver pronto, responde deployed.",
+                "studio": studio,
+            },
+            f"Endpoint {endpoint}: {result['stage_label']} (há {minutes:.0f} min). "
+            "Repita o comando em ~1 min.",
+        )
+        return
+    _emit(
+        ctx,
+        {"ok": True, "deployed": True, **base, **result, "studio": studio},
+        _deploy_done_text(result, plan),
+    )
+
+
+def _endpoint_entry(ctx: typer.Context, env: Any, endpoint: str) -> dict:
+    entry = env.endpoint_entry(endpoint)
+    if entry is None:
+        _emit(
+            ctx,
+            {"ok": False, "error": "endpoint_not_found", "endpoint": endpoint},
+            f"Endpoint {endpoint} não encontrado (ou não foi criado pelo iu-ai-engineer). "
+            "Veja os endpoints com `iu-ai-engineer endpoints list`.",
+        )
+        raise typer.Exit(code=1)
+    return entry
 
 
 @app.command()
-def teardown(ctx: typer.Context, endpoint: str) -> None:
-    """Apaga um endpoint temporário."""
-    _not_implemented(ctx, "teardown", "F4")
+def invoke(
+    ctx: typer.Context,
+    endpoint: Annotated[str, typer.Argument(help="Nome do endpoint (iu-...)")],
+    prompt: Annotated[str, typer.Argument(help="Mensagem do usuário")],
+    compare: Annotated[
+        bool, typer.Option(help="Responde também com o modelo base, lado a lado (só adapters)")
+    ] = False,
+    base: Annotated[bool, typer.Option(help="Só o modelo base (sem o adapter)")] = False,
+    system: Annotated[str | None, typer.Option(help="System prompt")] = None,
+    max_tokens: Annotated[int, typer.Option(help="Máximo de tokens gerados")] = 256,
+    temperature: Annotated[float, typer.Option(help="Temperatura (0 = determinístico)")] = 0.7,
+    profile: Profile = None,
+    region: Region = None,
+) -> None:
+    """Envia um prompt ao endpoint de teste. Prompts e respostas vão para o run no MLflow local."""
+    from iu_ai_engineer.core import playground
+
+    env = _deploy_env(profile, region)
+    entry = _endpoint_entry(ctx, env, endpoint)
+    if entry["status"] != "InService":
+        _emit(
+            ctx,
+            {"ok": False, "error": "endpoint_not_ready", "endpoint": endpoint, **entry},
+            f"O endpoint {endpoint} está em {entry['status']}; espere ficar InService.",
+        )
+        raise typer.Exit(code=1)
+    if (compare or base) and not entry["comparable"]:
+        _emit(
+            ctx,
+            {"ok": False, "error": "compare_unavailable", "endpoint": endpoint},
+            "Comparação com o modelo base só existe para adapters (LoRA/QLoRA): este endpoint "
+            "serve um modelo inteiro.",
+        )
+        raise typer.Exit(code=1)
+    variants = playground.variants_for(entry, compare=compare, base_only=base)
+    msgs = playground.messages(prompt, system)
+    request, results = playground.run(
+        env, entry, msgs, variants, max_tokens=max_tokens, temperature=temperature
+    )
+    logged: str | None
+    try:
+        logged = _log_playground(entry["job_name"], entry.get("project"), request, results)
+    except Exception:
+        logged = None
+    ok = all("error" not in r for r in results)
+    human = []
+    for r in results:
+        human.append(f"── {r['variant']} ({r['component']})")
+        human.append(r.get("text") if "error" not in r else f"erro: {r['error']}")
+    _emit(
+        ctx,
+        {
+            "ok": ok,
+            "endpoint": endpoint,
+            "job_name": entry["job_name"],
+            "results": results,
+            "mlflow_trace_id": logged,
+            "ttl": entry.get("ttl"),
+        },
+        "\n".join(human),
+    )
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def teardown(
+    ctx: typer.Context,
+    endpoint: Annotated[str, typer.Argument(help="Nome do endpoint (iu-...)")],
+    yes: Yes = False,
+    profile: Profile = None,
+    region: Region = None,
+) -> None:
+    """Apaga o endpoint de teste e tudo o que o deploy criou (para de cobrar a GPU).
+
+    No terminal espera terminar; com --json ou fora do terminal responde `teardown_pending`
+    enquanto a AWS apaga: repita o mesmo comando até `deleted`.
+    """
+    json_mode = bool(ctx.obj and ctx.obj.get("json"))
+    env = _deploy_env(profile, region)
+    entry = env.endpoint_entry(endpoint)
+    if not yes:
+        if entry is None:
+            text = f"Nada a apagar como endpoint ativo: {endpoint} (pode haver sobras)."
+        else:
+            cost = entry.get("cost_so_far_usd")
+            text = (
+                f"Vai apagar {endpoint} ({entry.get('instance_type')}, job "
+                f"{entry.get('job_name')}); custo até agora ~US$ {cost}."
+                if cost is not None
+                else f"Vai apagar {endpoint}."
+            )
+        _emit(
+            ctx,
+            {"ok": True, "deleted": False, "endpoint": endpoint, "entry": entry},
+            text + "\nPara apagar: --yes",
+        )
+        return
+    interactive = not json_mode and sys.stdin.isatty()
+    from rich.console import Console
+
+    console = Console(stderr=True)
+    started = time.monotonic()
+    with _steps(console, interactive and console.is_terminal) as step:
+        while True:
+            try:
+                result = env.teardown_step(endpoint)
+            except Exception as exc:
+                _emit(
+                    ctx,
+                    {"ok": False, "error": "teardown_failed", "detail": str(exc)},
+                    f"Falha ao apagar {endpoint}: {exc}",
+                )
+                raise typer.Exit(code=1) from exc
+            if result["status"] == "deleted" or not interactive:
+                break
+            step("Apagando: " + ", ".join(result["pending"]))
+            if time.monotonic() - started > DEPLOY_MAX_WAIT_SECONDS:
+                break
+            time.sleep(DEPLOY_POLL_SECONDS)
+    if result["status"] == "teardown_pending":
+        _emit(
+            ctx,
+            {
+                "ok": True,
+                "deleted": False,
+                **result,
+                "next": "Repita este mesmo comando em ~1 min até a resposta ser deleted.",
+            },
+            f"Apagando {endpoint}: falta {', '.join(result['pending'])}. Repita em ~1 min.",
+        )
+        return
+    _emit(
+        ctx,
+        {"ok": True, "deleted": True, **result},
+        f"Endpoint {endpoint} apagado (inference components, endpoint, config e model).",
+    )
+
+
+@endpoints_app.command("list")
+def endpoints_list(ctx: typer.Context, profile: Profile = None, region: Region = None) -> None:
+    """Endpoints de teste do iu-ai-engineer: status, TTL restante e custo até agora."""
+    env = _deploy_env(profile, region)
+    try:
+        items = env.list_endpoints()
+    except Exception as exc:
+        _emit(ctx, {"ok": False, "error": "aws", "detail": str(exc)}, f"Falha: {exc}")
+        raise typer.Exit(code=1) from exc
+    if not items:
+        _emit(ctx, {"ok": True, "endpoints": []}, "Nenhum endpoint de teste ativo.")
+        return
+    lines = []
+    for e in items:
+        ttl = e.get("ttl") or {}
+        left = ttl.get("expires_in_seconds")
+        left_text = f"{left // 60} min" if left is not None else "n/d"
+        cost = e.get("cost_so_far_usd")
+        lines.append(
+            f"{e['endpoint']}  {e['status']}  {e.get('instance_type')}  job {e.get('job_name')}  "
+            f"expira em {left_text} ({ttl.get('reason', '-')})  "
+            f"custo ~US$ {cost if cost is not None else 'n/d'}"
+        )
+    _emit(ctx, {"ok": True, "endpoints": items}, "\n".join(lines))
+
+
+@reaper_app.command("status")
+def reaper_status(ctx: typer.Context, profile: Profile = None, region: Region = None) -> None:
+    """Confere se o reaper dos endpoints está instalado nesta conta/região (só leitura)."""
+    info = _deploy_env(profile, region).reaper_status()
+    if info.get("installed"):
+        extra = " (desatualizado: rode `reaper install` de novo)" if info.get("outdated") else ""
+        human = f"Reaper instalado ({info.get('schedule')}){extra}."
+    else:
+        human = (
+            "Reaper não instalado nesta conta/região. Um admin precisa rodar "
+            "`iu-ai-engineer reaper install` (uma vez)."
+        )
+        if info.get("error"):
+            human += f"\nErro ao conferir: {info['error']}"
+    _emit(ctx, {"ok": True, "reaper": info}, human)
+
+
+@reaper_app.command("install")
+def reaper_install(
+    ctx: typer.Context, yes: Yes = False, profile: Profile = None, region: Region = None
+) -> None:
+    """Instala (ou atualiza) o reaper: IAM role, Lambda e agendamento a cada 10 min. Admin."""
+    from iu_ai_engineer.aws.reaper import NAME, SCHEDULE
+
+    if not yes:
+        _emit(
+            ctx,
+            {"ok": True, "installed": False, "name": NAME, "schedule": SCHEDULE},
+            f"Vai criar/atualizar na conta: IAM role, Lambda e regra do EventBridge '{NAME}' "
+            f"({SCHEDULE}). Precisa de permissões de admin (IAM, Lambda, EventBridge).\n"
+            "Para instalar: --yes",
+        )
+        return
+    try:
+        result = _deploy_env(profile, region).reaper_install(lambda m: typer.echo(m, err=True))
+    except Exception as exc:
+        _emit(
+            ctx,
+            {"ok": False, "error": "reaper_install_failed", "detail": str(exc)},
+            f"Falha ao instalar o reaper: {exc}",
+        )
+        raise typer.Exit(code=1) from exc
+    _emit(ctx, {"ok": True, **result}, "Reaper instalado.")
+
+
+@reaper_app.command("uninstall")
+def reaper_uninstall(
+    ctx: typer.Context, yes: Yes = False, profile: Profile = None, region: Region = None
+) -> None:
+    """Remove o reaper. Sem ele, o `deploy` deixa de funcionar nesta conta/região."""
+    if not yes:
+        _emit(
+            ctx,
+            {"ok": True, "removed": []},
+            "Vai remover o reaper (Lambda, agendamento e role). Para remover: --yes",
+        )
+        return
+    result = _deploy_env(profile, region).reaper_uninstall()
+    _emit(ctx, {"ok": True, **result}, f"Removido: {', '.join(result['removed']) or 'nada'}.")
+
+
+@reaper_app.command("run")
+def reaper_run(
+    ctx: typer.Context,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run/--apply", help="Só mostra o que seria apagado")
+    ] = True,
+    profile: Profile = None,
+    region: Region = None,
+) -> None:
+    """Roda a regra do reaper agora, com as suas credenciais (default: --dry-run)."""
+    result = _deploy_env(profile, region).reaper_run(dry_run)
+    verb = "Apagaria" if dry_run else "Apagado"
+    lines = [f"{verb}: {a['endpoint']} ({a['reason']})" for a in result["actions"]]
+    lines += [
+        f"Mantido: {k['endpoint']} (expira em {k['expires_in_seconds'] // 60} min)"
+        for k in result["kept"]
+    ]
+    lines += [f"Erro: {e['endpoint']}: {e['error']}" for e in result["errors"]]
+    _emit(ctx, {"ok": not result["errors"], **result}, "\n".join(lines) or "Nada a fazer.")
 
 
 def _studio_session(profile: str | None, region: str | None) -> Any:
@@ -945,7 +1374,13 @@ def studio(
         from iu_ai_engineer.studio.app import build_app
         from iu_ai_engineer.studio.server import MLFLOW_PREFIX, build_asgi, serve
 
-        demo = build_app(store, sync, mlflow_path=None if no_mlflow else MLFLOW_PREFIX)
+        demo = build_app(
+            store,
+            sync,
+            mlflow_path=None if no_mlflow else MLFLOW_PREFIX,
+            deploy_env=None if offline else _deploy_env(profile, region),
+            log_playground=store.log_playground,
+        )
         asgi = build_asgi(
             demo,
             store.uri,
@@ -1060,6 +1495,8 @@ def images_list(
     catalog = images.load_catalog()
     rows = []
     for entry in catalog["images"]:
+        if entry.get("scope", "training") != "training":
+            continue  # imagens de inferência (LMI) são escolhidas pelo `deploy`
         state, message = images.Image(entry, "us-east-1").support()
         if all_versions or state in ("ok", "ending"):
             rows.append(

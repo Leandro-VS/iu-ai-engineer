@@ -616,3 +616,59 @@ def test_cache_job_shows_alone_then_joins_the_training_run(store):
     listed = runs_page.render(store.records())
     assert 'data-iu-job="qwen-1"' in listed and 'data-iu-job="iu-model-cache-1"' not in listed
     assert not store.record(cache_name).tags.get("iu.model_id")  # cache não vira Logged model
+
+
+def test_playground_tab_compares_only_adapters(store):
+    from test_deploy import FakeDeployEnv, entry
+
+    from iu_ai_engineer.studio import playground_page
+    from iu_ai_engineer.studio.app import build_app
+
+    env = FakeDeployEnv(entry=entry())
+    logged = []
+    demo = build_app(store, None, deploy_env=env, log_playground=lambda *a: logged.append(a) or "t")
+    cb = _callbacks(demo)
+    name = env.entry["endpoint"]
+
+    dd, status, base_col, send_btn, prompt, delete_btn = cb["reload"](None)
+    assert dd["value"] == name and "pronto" in status and "lado a lado" in status
+    assert base_col["visible"] and send_btn["interactive"] and delete_btn["visible"]
+
+    cleared, ft, base = cb["send"](name, "oi", "", 64, 0.0, [], [])
+    assert cleared == ""
+    assert ft[-1]["content"] == "resposta do adapter" and base[-1]["content"] == "resposta do base"
+    assert len(logged) == 1 and len(logged[0][3]) == 2
+    # segunda pergunta: cada modelo recebe o próprio histórico
+    cb["send"](name, "e agora?", "", 64, 0.0, ft, base)
+    ft_call = [c for c in env.invokes if c[1].endswith("-ft")][-1]
+    assert [m["content"] for m in ft_call[2]["messages"]] == [
+        "oi",
+        "resposta do adapter",
+        "e agora?",
+    ]
+
+    env.entry = entry(comparable=False)
+    status, base_col, *_ = cb["show"](name)
+    assert not base_col["visible"] and "Só o modelo treinado" in status
+    _, ft, base = cb["send"](name, "oi", "", 64, 0.0, [], [])
+    assert ft and base == []
+
+    env.entry = None
+    assert "Nenhum endpoint" in playground_page.status_html(None)
+    dd, status, *_ = cb["reload"](name)
+    assert dd["value"] is None and "deploy" in status
+
+
+def test_playground_history_drops_errors():
+    from iu_ai_engineer.studio.playground_page import _plain
+
+    hist = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "⚠️ erro: timeout"},
+        {"role": "user", "content": "b"},
+        {"role": "assistant", "content": "ok"},
+    ]
+    assert _plain(hist) == [
+        {"role": "user", "content": "b"},
+        {"role": "assistant", "content": "ok"},
+    ]

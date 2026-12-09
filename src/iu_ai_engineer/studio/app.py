@@ -14,6 +14,7 @@ import importlib.util
 import time
 import warnings
 from pathlib import Path
+from typing import Any
 
 import gradio as gr
 
@@ -78,11 +79,15 @@ CSS = """
 .iu-filters {align-items: flex-end !important; gap: 12px !important; max-width: 820px}
 .iu-filters > div {background: transparent !important; border: none !important;
   box-shadow: none !important; padding: 0 !important}
-#iu-sync-btn {flex: 0 0 auto !important; min-width: 0 !important; width: auto !important;
+#iu-sync-btn, #iu-pg-reload, #iu-pg-delete, #iu-pg-confirm, #iu-pg-cancel {
+  flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; white-space: nowrap;
   height: 40px !important; border-radius: 999px !important; padding: 0 18px !important;
   font-weight: 600 !important; background: #FFFFFF !important; border: 1px solid #D4D4D8 !important;
   color: #3F3F46 !important; box-shadow: none !important}
-#iu-sync-btn:hover {background: #F4F4F5 !important}
+#iu-sync-btn:hover, #iu-pg-reload:hover, #iu-pg-cancel:hover {background: #F4F4F5 !important}
+#iu-pg-delete, #iu-pg-confirm {color: #B91C1C !important; border-color: #FCA5A5 !important}
+#iu-pg-delete:hover, #iu-pg-confirm:hover {background: #FEF2F2 !important}
+#iu-pg-confirm {background: #FEE2E2 !important}
 .iu-runs-summary {font-size: 16px; color: #3F3F46; margin: 4px 0 14px}
 .iu-runs-summary b {color: #18181B}
 .iu-table-card {background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px;
@@ -272,9 +277,14 @@ def build_app(
     sync: StudioSync | None = None,
     refresh_seconds: float = 10.0,
     mlflow_path: str | None = None,
+    deploy_env: Any = None,
+    log_playground: Any = None,
 ) -> gr.Blocks:
     """`mlflow_path`: onde a UI do MLflow é servida no mesmo endereço (ex.: "/mlflow"); com ele,
-    o studio ganha a aba MLflow e o botão "abrir este run na aba MLflow"."""
+    o studio ganha a aba MLflow e o botão "abrir este run na aba MLflow".
+
+    `deploy_env`: acesso aos endpoints de teste (F4); com ele, o studio ganha a aba Playground.
+    """
 
     def records() -> list:
         return store.records()
@@ -441,6 +451,12 @@ def build_app(
                         logs_btn = gr.Button(
                             "Carregar os últimos logs", elem_id="iu-logs-btn", size="sm"
                         )
+            playground_tab = None
+            if deploy_env is not None:
+                from iu_ai_engineer.studio import playground_page
+
+                with gr.Tab("Playground", id="playground"):
+                    playground_tab = playground_page.build_tab(deploy_env, log_playground)
             if mlflow_path:
                 with gr.Tab("MLflow", id="mlflow"):
                     with gr.Row(elem_classes="iu-mlflow-bar"):
@@ -460,6 +476,25 @@ def build_app(
         demo.load(refresh, refresh_inputs, refresh_outputs).then(
             open_from_url, None, [run, tabs] + ([frame] if mlflow_path else [])
         )
+        if playground_tab is not None:
+
+            def open_playground(current: str | None, request: gr.Request):
+                """`/?tab=playground&endpoint=<nome>` abre o Playground com o endpoint escolhido."""
+                params = dict(request.query_params) if request is not None else {}
+                wanted = params.get("endpoint") or current
+                updates = playground_tab["reload"](wanted)
+                selected = (
+                    gr.Tabs(selected="playground")
+                    if params.get("tab") == "playground"
+                    else gr.Tabs()
+                )
+                return (*updates, selected)
+
+            demo.load(
+                open_playground,
+                [playground_tab["endpoint"]],
+                [*playground_tab["reload_outputs"], tabs],
+            )
         project.change(refresh, refresh_inputs, refresh_outputs)
         status.change(refresh, refresh_inputs, refresh_outputs)
         sync_btn.click(sync_now, refresh_inputs, refresh_outputs)

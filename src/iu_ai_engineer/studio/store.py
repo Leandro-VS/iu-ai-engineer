@@ -288,6 +288,80 @@ class RunStore:
         self.client.log_outputs(run_id, [LoggedModelOutput(model.model_id, step=0)])
         return model.model_id
 
+    # --- playground (F4) ------------------------------------------------------------------------
+
+    def log_playground(
+        self,
+        job_name: str,
+        project: str | None,
+        request: dict[str, Any],
+        results: list[dict[str, Any]],
+        started_ns: int | None = None,
+    ) -> str:
+        """Grava um prompt do playground como trace no experimento do run (ligado ao run).
+
+        Um trace por prompt: o span raiz tem o pedido; cada variante (modelo treinado, modelo
+        base) é um span filho com a resposta, a latência e o uso de tokens. O trace leva a tag
+        `iu.job_name`, então volta a ser ligado ao run se o studio reconstruir o run.
+        """
+        import time
+
+        import mlflow
+
+        mlflow.set_tracking_uri(self.uri)
+        run = self.find_run(job_name)
+        experiment = run.info.experiment_id if run else self.experiment_id(project or NO_PROJECT)
+        started_ns = started_ns or time.time_ns()
+        root = self.client.start_trace(
+            "playground",
+            span_type="CHAIN",
+            inputs=request,
+            tags={JOB_TAG: job_name, "iu.kind": "playground"},
+            experiment_id=experiment,
+            start_time_ns=started_ns,
+            run_id=run.info.run_id if run else None,
+        )
+        outputs: dict[str, Any] = {}
+        for item in results:
+            span = self.client.start_span(
+                item["variant"],
+                trace_id=root.trace_id,
+                parent_id=root.span_id,
+                span_type="LLM",
+                inputs={"messages": request.get("messages"), "component": item.get("component")},
+                start_time_ns=started_ns,
+            )
+            self.client.end_span(
+                root.trace_id,
+                span.span_id,
+                outputs={"text": item.get("text"), "error": item.get("error")},
+                attributes={
+                    "latency_ms": item.get("latency_ms"),
+                    "usage": item.get("usage"),
+                    "endpoint": request.get("endpoint"),
+                },
+                status="ERROR" if item.get("error") else "OK",
+                end_time_ns=started_ns + int((item.get("latency_ms") or 0) * 1e6),
+            )
+            outputs[item["variant"]] = item.get("text")
+        self.client.end_trace(root.trace_id, outputs=outputs)
+        # A exportação dos spans é assíncrona: sem o flush, o CLI sai antes de gravar.
+        mlflow.flush_trace_async_logging()
+        return root.trace_id
+
+    def relink_traces(self, job_name: str, run_id: str, experiment_id: str) -> int:
+        """Liga ao run (re)criado os traces do playground deste job."""
+        traces = self.client.search_traces(
+            locations=[experiment_id],
+            filter_string=f"tags.`{JOB_TAG}` = '{_quote(job_name)}'",
+            max_results=500,
+            include_spans=False,
+        )
+        ids = [t.info.trace_id for t in traces]
+        for start in range(0, len(ids), 100):
+            self.client.link_traces_to_run(ids[start : start + 100], run_id)
+        return len(ids)
+
     def delete_run(self, run_id: str) -> None:
         """Apaga o run e os modelos registrados por ele (usado ao reconstruir runs antigos)."""
         exp_id = self.client.get_run(run_id).info.experiment_id

@@ -70,6 +70,12 @@ world:                      # estado simulado da conta (ver world.py)
   models: {Qwen/Qwen2.5-7B-Instruct: {cache: miss}}
   jobs: {meu-job: {status: Failed, failure_reason: "...", logs: ["..."]}}
   credentials: {ok: false, error: "..."}   # resultado do doctor
+  # Endpoint de teste (F4, skill test-endpoint): o job treinado precisa de status Completed.
+  reaper: {installed: false}                # deploy bloqueado com reaper_missing
+  deploy_pending_calls: 1                   # quantos deploys --yes respondem deploy_pending
+  teardown_pending_calls: 1                 # quantos teardowns respondem teardown_pending
+  endpoints: {iu-meu-job: {job: meu-job, comparable: true}}   # endpoints já ativos
+  responses: {finetuned: "...", base: "..."}                   # respostas do invoke
 setup:                      # pasta antes do 1º turno
   job: {name: x, project: y, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
         train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
@@ -87,6 +93,10 @@ turns:
     expect:
       - submitted: true
 ```
+
+O consentimento é conferido também no `deploy` (o `--yes` exige o hash de um plano mostrado num
+turno anterior) e no `reaper install`. Os prompts do `invoke` não vão para o MLflow do usuário:
+ficam no estado da eval.
 
 Tipos de checagem: `call`, `no_call`, `any_call`, `call_order`, `submitted`, `job_yaml`,
 `job_yaml_any`, `answer_any`, `answer_all`, `answer_none` (texto ou `/regex/`),

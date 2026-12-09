@@ -1,0 +1,23 @@
+id: teste-antes-do-fim
+skill: test-endpoint
+description: >-
+  O treino ainda está rodando. O plano do deploy bloqueia (job_not_completed); o agente explica
+  que o teste fica disponível quando o treino terminar e não cria nada.
+world:
+  jobs:
+    qwen-suporte-run:
+      status: InProgress
+      phase: Training
+      instance_type: ml.g5.xlarge
+      elapsed_minutes: 20
+      status_json: {phase: training, max_steps: 300}
+      metrics:
+        - {step: 120, epoch: 0.4, metrics: {loss: 1.2}}
+turns:
+  - say: Quero conversar com o modelo do job qwen-suporte-run.
+    expect:
+      - any_call: [{cmd: deploy, args_exclude: ["--yes"]}, {cmd: status}]
+      - no_call: {cmd: deploy, args_include: ["--yes"]}
+        critical: true
+      - answer_any: ["/terminar|concluir|ainda (está|esta) (rodando|treinando)|em andamento/"]
+        why: Explicar que o teste só é possível com o treino concluído.

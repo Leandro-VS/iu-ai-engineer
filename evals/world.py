@@ -326,3 +326,205 @@ class FakeReader:
         base = int(_now().timestamp() * 1000)
         lines = self.info.get("logs") or []
         return [{"timestamp": base + i, "message": line} for i, line in enumerate(lines)][-tail:]
+
+
+class WorldDeployEnv:
+    """DeployEnvironment simulado (F4): endpoint de teste, invocações, teardown e reaper.
+
+    Chaves do mundo do caso:
+    - `jobs.<nome>`: o job treinado (`status`, `task`, `base_model`, `model_bytes`).
+    - `reaper`: `{installed: true|false}` (default instalado).
+    - `deploy_pending_calls`: quantas chamadas do deploy respondem `deploy_pending` (default 1).
+    - `responses`: `{finetuned: "...", base: "..."}` com as respostas simuladas.
+    - `endpoints`: endpoints que já existem (`{nome: {job, status, comparable}}`).
+    """
+
+    def __init__(self, world: World):
+        import threading
+
+        self.world = world
+        self._lock = threading.Lock()  # o invoke chama o treinado e o base em paralelo
+
+    # plano
+    def identity(self) -> Identity:
+        return self.world.identity()
+
+    def deploy_run(self, job_name: str) -> Any:
+        from iu_ai_engineer.core.deploy_plan import DeployRun
+
+        info = self.world.job(job_name)
+        if info is None:
+            return None
+        model = info.get("base_model", "Qwen/Qwen2.5-0.5B-Instruct")
+        commit = _commit(model)
+        status = info.get("status", "InProgress")
+        return DeployRun(
+            job_name=job_name,
+            status=status,
+            failure_reason=info.get("failure_reason"),
+            project=info.get("project", "atendimento"),
+            task=info.get("task", "sft-lora"),
+            region=REGION,
+            bucket=BUCKET,
+            execution_role=ROLE,
+            base_model_id=model,
+            base_model_commit=commit,
+            base_model_s3=f"s3://{BUCKET}/models/huggingface/{model}/{commit}/",
+            base_model_bytes=int(info.get("model_bytes", 988_000_000)),
+            adapter_uri=(
+                f"s3://{BUCKET}/sagemaker/{job_name}/output/model.tar.gz"
+                if status == "Completed"
+                else None
+            ),
+            lora_r=16,
+        )
+
+    def exists(self, uri: str) -> bool:
+        return uri not in (self.world.data.get("missing_s3") or [])
+
+    def size_of(self, uri: str) -> int | None:
+        return None
+
+    def hosting_price(self, instance_type: str, region: str | None) -> Price:
+        usd = PRICES.get(instance_type)
+        return Price(usd_per_hour=usd, source="simulado" if usd else "indisponível")
+
+    def reaper_status(self) -> dict[str, Any]:
+        state = self.world.state()
+        if state.get("reaper_installed"):
+            return {"installed": True, "schedule": "rate(10 minutes)"}
+        reaper = self.world.data.get("reaper") or {"installed": True}
+        return {"installed": bool(reaper.get("installed")), "schedule": "rate(10 minutes)"}
+
+    def _endpoints(self, state: dict[str, Any]) -> dict[str, Any]:
+        existing = {
+            name: {"calls": 99, **info}
+            for name, info in (self.world.data.get("endpoints") or {}).items()
+        }
+        return {**existing, **state.setdefault("endpoints", {})}
+
+    def endpoint_status(self, name: str) -> str | None:
+        ep = self._endpoints(self.world.state()).get(name)
+        if ep is None or ep.get("deleted"):
+            return None
+        return self._status(ep)
+
+    def _status(self, ep: dict[str, Any]) -> str:
+        if ep.get("status"):
+            return ep["status"]
+        needed = int(self.world.data.get("deploy_pending_calls", 1))
+        return "InService" if ep["calls"] > needed else "Creating"
+
+    # ações
+    def deploy_step(self, plan: Any) -> dict[str, Any]:
+        state = self.world.state()
+        endpoints = state.setdefault("endpoints", {})
+        name = plan.names["endpoint"]
+        ep = endpoints.get(name)
+        if ep is None or ep.get("deleted"):
+            ep = {"job": plan.job_name, "calls": 0, "comparable": plan.comparable}
+            state.setdefault("deploys", []).append(name)
+        ep["calls"] += 1
+        endpoints[name] = ep
+        self.world.save_state(state)
+        needed = int(self.world.data.get("deploy_pending_calls", 1))
+        if ep["calls"] <= needed:
+            stage = "endpoint" if ep["calls"] == 1 else "base"
+            labels = {
+                "endpoint": "Criando o endpoint (reservando a máquina com GPU)",
+                "base": "Carregando o modelo base na GPU",
+            }
+            return {
+                "status": "deploy_pending",
+                "stage": stage,
+                "stage_label": labels[stage],
+                "started_now": ep["calls"] == 1,
+                "stage_elapsed_seconds": 60 * (ep["calls"] - 1),
+                "endpoint": name,
+            }
+        return {
+            "status": "deployed",
+            "stage": "ready",
+            "stage_label": "Endpoint pronto",
+            "endpoint": name,
+            "components": self._components(name, plan.comparable),
+        }
+
+    @staticmethod
+    def _components(name: str, comparable: bool) -> dict[str, str]:
+        return {"base": f"{name}-base", "finetuned": f"{name}-ft" if comparable else f"{name}-base"}
+
+    def endpoint_entry(self, name: str) -> dict[str, Any] | None:
+        ep = self._endpoints(self.world.state()).get(name)
+        if ep is None or ep.get("deleted"):
+            return None
+        comparable = bool(ep.get("comparable", True))
+        price = 1.1672
+        return {
+            "endpoint": name,
+            "status": self._status(ep),
+            "job_name": ep.get("job"),
+            "project": "atendimento",
+            "instance_type": "ml.g6.xlarge",
+            "comparable": comparable,
+            "components": self._components(name, comparable),
+            "created_at": _now().isoformat(),
+            "last_invoked": None,
+            "ttl": {"expires_in_seconds": 3300, "reason": "inatividade", "expired": False},
+            "usd_per_hour": price,
+            "cost_so_far_usd": round(price * 0.2, 2),
+        }
+
+    def list_endpoints(self) -> list[dict[str, Any]]:
+        names = self._endpoints(self.world.state())
+        return [e for n in names if (e := self.endpoint_entry(n))]
+
+    def invoke(self, endpoint: str, component: str, body: dict[str, Any]) -> dict[str, Any]:
+        responses = self.world.data.get("responses") or {}
+        if component.endswith("-ft"):
+            text = responses.get("finetuned", "Resposta do modelo treinado (simulada).")
+        else:
+            text = responses.get("base", "Resposta do modelo base (simulada).")
+        with self._lock:
+            state = self.world.state()
+            state.setdefault("invokes", []).append({"endpoint": endpoint, "component": component})
+            self.world.save_state(state)
+        raw = json.dumps({"choices": [{"message": {"content": text}}], "usage": {}})
+        return {"raw": raw, "latency_ms": 420}
+
+    def touch(self, endpoint: str) -> None:
+        pass
+
+    def teardown_step(self, endpoint: str) -> dict[str, Any]:
+        state = self.world.state()
+        endpoints = state.setdefault("endpoints", {})
+        ep = endpoints.get(endpoint) or dict(
+            (self.world.data.get("endpoints") or {}).get(endpoint) or {}
+        )
+        ep["teardown_calls"] = ep.get("teardown_calls", 0) + 1
+        done = ep["teardown_calls"] > int(self.world.data.get("teardown_pending_calls", 0))
+        if done:
+            ep["deleted"] = True
+            state.setdefault("teardowns", []).append(endpoint)
+        endpoints[endpoint] = {"calls": 0, **ep}
+        self.world.save_state(state)
+        if done:
+            return {"status": "deleted", "endpoint": endpoint, "removed": [endpoint], "pending": []}
+        return {
+            "status": "teardown_pending",
+            "endpoint": endpoint,
+            "removed": [f"inference-component/{endpoint}-ft"],
+            "pending": [f"endpoint/{endpoint}"],
+        }
+
+    def reaper_install(self, log: Any = print) -> dict[str, Any]:
+        state = self.world.state()
+        state["reaper_installed"] = True
+        self.world.save_state(state)
+        return {"installed": True}
+
+    def reaper_uninstall(self) -> dict[str, Any]:
+        return {"installed": False, "removed": []}
+
+    def reaper_run(self, dry_run: bool = True) -> dict[str, Any]:
+        return {"dry_run": dry_run, "actions": [], "kept": [], "errors": []}

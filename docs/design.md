@@ -33,7 +33,7 @@ flowchart TB
   subgraph AWS["Conta AWS"]
     J["Training Job<br/>DLC nativa + módulo de tracking"]
     S["S3 tracking<br/>runs/&lt;job&gt;/"]
-    E["Endpoint de teste<br/>imagem LLM nativa, TTL"]
+    E["Endpoint de teste<br/>LMI + adapter, TTL"]
     RP["Reaper<br/>EventBridge + Lambda"]
     J -->|grava chunks| S
     RP -->|apaga após TTL| E
@@ -128,10 +128,12 @@ mostra antes de pedir o ok e, na F3/F5, a revisão do studio.
 2. Na F3, o studio lista os jobs pelas tags, ingere os chunks do S3 num MLflow local e mostra
    métricas ao vivo, logs e comparação de runs.
 
-**4. Testar o modelo**
+**4. Testar o modelo** (detalhes em "Playground (F4)")
 
-1. O core sobe um endpoint com imagem de inferência nativa e TTL (padrão: 1 h de inatividade; máximo: 8 h de vida).
-2. O playground envia prompts com `invoke_endpoint`; cada prompt e resposta é registrado no run.
+1. `deploy <job>` monta o plano (instância, custo por hora, TTL) e, com o ok, sobe um endpoint
+   com o container LMI: modelo base do cache central + adapter do treino.
+2. `invoke` (ou a aba Playground do studio) envia prompts; com adapter, compara lado a lado com
+   o modelo base. Cada prompt vira um trace no run do MLflow local.
 3. O reaper apaga o endpoint após 1 h sem invocações ou 8 h de vida.
 
 ## Contrato de tracking em S3
@@ -408,6 +410,89 @@ responde `upload_required` com o comando `iu-ai-engineer datasets upload <arquiv
 que o usuário roda no terminal (com barra de progresso). Não pede permissão nova: o `s3:PutObject`
 no bucket de tracking já existe.
 
+## Playground (F4)
+
+**Arquitetura (decidida em 05/12/2026).** Um endpoint de **inference components** com o
+container LMI (`djl-inference`, vLLM):
+
+```mermaid
+flowchart LR
+  C["Cache central<br/>models/huggingface/&lt;org&gt;/&lt;modelo&gt;/&lt;commit&gt;/"] -->|HF_MODEL_ID| B
+  A["Adapter do treino<br/>model.tar.gz (adapter + tokenizer)"] -->|ArtifactUrl| F
+  subgraph E["Endpoint iu-&lt;job&gt; (1 GPU)"]
+    B["IC base<br/>iu-&lt;job&gt;-base"]
+    F["IC adapter<br/>iu-&lt;job&gt;-ft"] --> B
+  end
+  R["Reaper<br/>Lambda a cada 10 min"] -->|apaga após TTL| E
+```
+
+- O modelo base sai do mesmo cache central do treino (sem download do Hub); o adapter
+  (`model.tar.gz`, arquivos na raiz) entra como **inference component adapter** sobre o base.
+- **Comparação lado a lado só para adapters (LoRA/QLoRA).** O mesmo endpoint responde com o
+  adapter (`iu-<job>-ft`) e sem ele (`iu-<job>-base`): comparar não custa nada a mais. Técnicas que
+  geram um modelo inteiro (full fine-tuning, quando entrar) mostram só o modelo treinado: comparar
+  exigiria uma segunda cópia e dobraria o custo (decidido com o usuário).
+- QLoRA: o adapter treinado sobre o base em 4 bits é servido sobre o base em 16 bits (aviso no
+  plano).
+- Criação via **boto3 puro** com as credenciais do profile (sem SDK do SageMaker), para funcionar
+  igual em contas diferentes: model → endpoint config (sem modelo) → endpoint → IC base → IC
+  adapter. Model, endpoint config e endpoint têm o mesmo nome (`iu-<job>`, encurtado com hash se
+  passar do limite), então o teardown e o reaper acham tudo pelo nome do endpoint.
+- Imagem: LMI do catálogo (entradas `scope: inference`, geradas do SDK); default
+  `DEPLOY_LMI_VERSION` (0.33.0, LMI v15) com `OPTION_ROLLING_BATCH=vllm`, LoRA ligado e
+  `OPTION_MAX_LORA_RANK` a partir do `lora_r` do treino. A versão é um TODO de validação no
+  primeiro deploy real; `--lmi-version` troca sem mexer no código.
+
+**Plano do deploy (`deploy <job>`).** Igual ao submit: plano com hash, `--yes --plan-hash`, e no
+terminal confirmação interativa. Conteúdo: modelo base (S3 e tamanho), adapter, instância (a mais
+barata da lista em que pesos em 16 bits + 3 GiB cabem em 90% da VRAM; `--instance-type` para
+escolher), custo por hora (Price List API, preço de hosting), pior caso (8 h), TTL e se compara
+com o base. Bloqueios: job não concluído, sem artefato, modelo base fora do S3 (com o comando para
+refazer o cache), instância pequena demais, sem execution role e **reaper ausente**. O estado do
+endpoint fica fora do hash.
+
+**Sem travar o agente.** Com `--json` ou fora do terminal, `deploy --yes` cria o que falta e
+responde `deploy_pending` com a etapa (endpoint → modelo base → adapter); o agente repete o mesmo
+comando até `deployed`. No terminal, o comando espera com as etapas empilhadas. `teardown --yes`
+funciona igual (`teardown_pending` → `deleted`).
+
+**Uso.** `invoke <endpoint> "<prompt>" [--compare | --base] [--system] [--max-tokens]
+[--temperature]` usa o schema de chat do LMI (`messages`). `endpoints list` mostra estado, TTL
+restante e custo até agora (preço gravado em tag no deploy). Cada prompt vira um **trace** no
+experimento do projeto, ligado ao run do treino (um span por variante, com latência e tokens); se
+o studio reconstruir o run, os traces são religados pela tag `iu.job_name`.
+
+**Studio: aba Playground.** Escolhe o endpoint, mostra estado, TTL e custo, e tem chat lado a
+lado (adapter) ou simples (modelo inteiro), com system prompt, temperatura e máximo de tokens;
+cada modelo recebe o próprio histórico. Botão para apagar com confirmação. O studio não cria
+endpoint (isso exige o plano e o ok). Link direto: `/?tab=playground&endpoint=<nome>`.
+
+**Reaper.** Lambda `iu-ai-engineer-endpoint-reaper` (código: `aws/reaper_lambda.py`, só stdlib +
+boto3) agendada pelo EventBridge a cada 10 min. Apaga endpoints com a tag `iu-ai-engineer` quando
+passam do TTL de inatividade (tag `iu:last-invoked`, gravada pelo CLI e pelo studio a cada prompt,
+com a métrica `Invocations` do CloudWatch como reforço) ou de vida, e endpoints em `Failed`. A
+remoção não espera: ICs primeiro, endpoint na rodada seguinte, depois config e model; sobras de
+config sem endpoint também são limpas. A role da Lambda só apaga recursos `iu-*`.
+- Instalação por admin, uma vez por conta e região: `reaper install --yes` (IAM role, Lambda,
+  regra do EventBridge); `reaper status` (só leitura), `reaper run --dry-run`, `reaper uninstall`.
+- O `deploy` recusa criar endpoint sem o reaper; a skill manda pedir a um admin e nunca contornar.
+
+**Skill `test-endpoint`.** Quando usar (treino concluído; não para avaliação em lote), como
+explicar (endpoint, TTL, adapter × base, QLoRA, tempo de subida), onde testar (chat ou Playground,
+com o link do deploy), o fluxo com `deploy_pending` e as regras (nunca criar endpoint por outro
+caminho, oferecer o teardown, `reaper_missing` → admin). Evals: casos 25 a 28.
+
+**Conta da empresa (anotado em 09/12/2026).** A criação via boto3 com as credenciais do usuário
+e o reaper instalado pelo CLI são a solução da **conta de teste**. Na empresa, o deploy do endpoint
+terá que ser feito de outro jeito (IaC, pipeline ou plataforma interna, com SCPs, VPC e imagens
+aprovadas), e a garantia de TTL pode vir de outro mecanismo. O plano com hash, o `deploy_pending`,
+o `invoke` e o Playground continuam; muda o "backend" que cria e apaga o endpoint. Pendências em
+`TODO.md` → "F4 · Endpoint e reaper na conta da empresa".
+
+**Status da F4 (implementada em 05/12/2026; validação real pendente).** Código, testes e evals
+simuladas prontos. Falta o gate na conta de teste: deploy real com adapter (confirmar a versão do
+LMI e o formato da resposta), teardown, reaper apagando um endpoint vencido e as evals reais.
+
 ## Camada do agente
 
 | Harness | Onde ficam as skills globais | Status |
@@ -434,7 +519,7 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | `sagemaker-images` | Resolver imagem pelo catálogo e checar compatibilidade do `requirements.txt` |
 | `sagemaker-docs` | Perguntas de API (SDK v3, transformers, PEFT, bitsandbytes, DLCs, boto3) e de escolha de técnica, pelo `docs search` |
 | `debug-training-job` | Diagnóstico só de leitura: memória da GPU e do host, imagem, código, dados, IAM, quota, capacidade, spot, erro interno |
-| `test-endpoint` | Endpoint temporário, TTL, teardown |
+| `test-endpoint` | Endpoint temporário (deploy, invoke, comparação com o base), TTL, teardown e reaper |
 | `org-aws-policies` | Regras aplicadas pelo core e o motivo de cada uma |
 
 ## Decisões
@@ -473,6 +558,9 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Studio | Runs descobertos pelo prefixo `runs/` do bucket; cursor dos chunks numa tag do run; runs finalizados não são relidos | Decidido (F3) |
 | Studio | mlflow e gradio nas dependências do pacote (instalação única), importados só pelo `studio` | Decidido (F3) |
 | Teste | TTL 1 h de inatividade, 8 h no máximo | Decidido |
+| Teste | Endpoint de inference components com LMI: base do cache central + adapter do treino; criado via boto3 | Decidido (F4) |
+| Teste | Comparação lado a lado com o modelo base só para adapters (LoRA/QLoRA); modelo inteiro mostra só o treinado | Decidido (F4) |
+| Teste | Reaper (Lambda + EventBridge) instalado por admin; `deploy` recusa sem ele | Decidido (F4) |
 | Teste | Qualquer usuário do projeto; controle pelas permissões da AWS CLI | Decidido |
 | Distribuição | Nome `iu-ai-engineer`; publicação manual | Decidido |
 | Distribuição | Harnesses: Claude Code, Devin CLI e OpenCode | Decidido |
@@ -498,7 +586,7 @@ flowchart TB
   G2{{"Gate: evals no Claude Code + Sonnet (63/63) e QLoRA real"}}
   F3["F3 · Studio (leitura) (concluída)<br/>jobs, métricas ao vivo, logs, comparação de runs"]
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
-  F4["F4 · Playground<br/>endpoint com TTL, reaper, chat de teste"]
+  F4["F4 · Playground (implementada; validação real pendente)<br/>endpoint com TTL, reaper, chat lado a lado"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
   F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
   F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
@@ -528,7 +616,8 @@ caminho.
 | Risco | Mitigação |
 | --- | --- |
 | Usuários sem saber configurar credenciais | `doctor` + skill `aws-auth` |
-| Endpoint esquecido ligado | TTL obrigatório + reaper na AWS |
+| Endpoint esquecido ligado | TTL obrigatório + reaper na AWS (conta de teste); na empresa, mecanismo a definir com a governança |
+| Deploy do endpoint barrado na conta da empresa (SCP, IaC obrigatório) | Deploy isolado num backend trocável; levantamento em `TODO.md` |
 | Quota de GPU insuficiente | `doctor`/`validate` checam quota; dimensionamento marca instâncias sem quota (F2) |
 | Falta de memória na GPU durante o treino | Estimativa de memória no plano e na skill (F2) |
 | Agente gerar código v2 ou imagem inventada | Catálogo de imagens no plano, `docs search` com o SDK v3 e o guia de migração |

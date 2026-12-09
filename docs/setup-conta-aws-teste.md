@@ -76,7 +76,11 @@ O pacote depende de `boto3[crt]` porque o boto3 só lê o `login_session` do `aw
      "Resource": "*"},
     {"Sid": "PassExecutionRole", "Effect": "Allow", "Action": "iam:PassRole",
      "Resource": "arn:aws:iam::<ACCOUNT_ID>:role/iu-ai-engineer-sagemaker-exec",
-     "Condition": {"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}}}
+     "Condition": {"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}}},
+    {"Sid": "ReaperCheck", "Effect": "Allow",
+     "Action": ["lambda:GetFunction", "events:DescribeRule"],
+     "Resource": ["arn:aws:lambda:us-east-1:<ACCOUNT_ID>:function:iu-ai-engineer-endpoint-reaper",
+                  "arn:aws:events:us-east-1:<ACCOUNT_ID>:rule/iu-ai-engineer-endpoint-reaper"]}
   ]
 }
 ```
@@ -85,13 +89,14 @@ Para que serve cada permissão (o que quebra sem ela):
 
 | Sid | Usado por | Sem a permissão |
 | --- | --- | --- |
-| `SageMaker` | `submit` (inclui achar o job de cache em andamento), `status`, `logs`, `models cache`, `warm-pool`, `studio` | Nada roda |
+| `SageMaker` | `submit` (inclui achar o job de cache em andamento), `status`, `logs`, `models cache`, `warm-pool`, `studio`, `deploy`, `invoke` (`InvokeEndpoint` e a tag `iu:last-invoked` via `AddTags`), `teardown`, `endpoints list` | Nada roda |
 | `TrackingBucket` | plano (dataset, cache de modelos), `size` (amostra do dataset), `status`, `metrics`, `studio`, envio de dataset local (`submit`, `datasets upload`) | Plano e acompanhamento falham |
 | `TrainingLogs` | `logs` | Sem os logs do CloudWatch |
 | `ReadQuotas` | `size` (marca instâncias sem quota) | O `size` mostra "Quotas não consultadas" |
 | `ReadPrices` | plano, `size`, `status` (custo) | Custo pela tabela de fallback ou "n/d" |
 | `InstanceMetrics` | `studio` (CPU, memória, GPU e disco da instância, do CloudWatch) | O card "Uso da instância" mostra "sem permissão" com o que falta; o resto do studio segue normal |
-| `PassExecutionRole` | `submit`, `models cache` | O job não é criado |
+| `PassExecutionRole` | `submit`, `models cache`, `deploy` (o model e o endpoint config usam a execution role) | O job ou o endpoint não é criado |
+| `ReaperCheck` | `deploy`, `reaper status` (confere se o reaper existe, só leitura) | O `deploy` acha que o reaper não está instalado e bloqueia |
 
 O `size` e o plano também leem o `config.json` e o tokenizer do modelo no Hugging Face Hub (rede do
 laptop, sem permissão da AWS) quando o modelo ainda não está no cache.
@@ -102,6 +107,30 @@ o uso da instância; sem ela, o resto do studio funciona. O cache miss sem trava
 dataset local (`submit` e `datasets upload`) e o link direto do studio usam permissões que já
 existiam (`sagemaker:*` e o bucket de tracking). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
 um CLI simulado: nenhum dos dois chama a AWS.
+
+Situação na F4 (05/12/2026, implementada; validação real pendente): entra `ReaperCheck`
+(`lambda:GetFunction` e `events:DescribeRule`, só leitura, restritos ao reaper), para o `deploy`
+conferir se o reaper existe.
+
+Por que o `ReaperCheck` existe: o `deploy` se recusa a criar um endpoint sem o reaper instalado,
+porque sem ele um endpoint esquecido cobraria GPU sem parar. Para saber se o reaper existe, o CLI
+lê a Lambda (`lambda:GetFunction`: existe e o código é o mesmo do pacote, pelo `CodeSha256`) e a
+regra do EventBridge (`events:DescribeRule`: existe e está `ENABLED`; sem o agendamento a Lambda
+nunca roda). Sem as duas, a leitura dá acesso negado, o CLI trata como "reaper não instalado" e o
+`deploy` bloqueia com `reaper_missing`. São só de leitura e restritas aos dois ARNs: o cientista
+não altera, não desliga e não dispara o reaper. (O `GetFunction` também devolve um link para o
+código e as tags; dá para reduzir para `lambda:GetFunctionConfiguration` se a versão exibida não
+fizer falta.)
+
+**Isso é a solução da conta de teste.** Na conta da empresa, o endpoint e o reaper devem ser
+criados de outro jeito (governança, IaC, sem Lambda/IAM criados pelo CLI); o que precisa ser
+levantado está em `TODO.md` → "F4 · Endpoint e reaper na conta da empresa".
+
+Deploy, invoke, teardown e `endpoints list` usam `sagemaker:*` e o
+`iam:PassRole` que já existiam. A instalação do reaper (`reaper install`) é feita pelo admin
+(seção 9). A execution role precisa ler o modelo base em `models/` e o `model.tar.gz` em
+`sagemaker/` (o inline `tracking-bucket` já cobre) e baixar a imagem LMI do ECR (coberto pela
+`AmazonSageMakerFullAccess`).
 
 *IAM* → *Roles* → *Create role* → *AWS account* → *This account* → anexe
 `iu-ai-engineer-data-scientist` → nome `iu-data-scientist`.
@@ -198,6 +227,22 @@ aws iam simulate-principal-policy --profile leandro-admin \
 
 Ver `spikes/f0_lora_tracking/README.md`.
 
+## 9. Reaper dos endpoints de teste (F4, admin)
+
+Uma vez por conta e região, com o profile admin. Cria a IAM role, a Lambda e a regra do
+EventBridge `iu-ai-engineer-endpoint-reaper` (a cada 10 min). A role da Lambda só lista e apaga
+recursos do SageMaker com nome `iu-*`.
+
+```bash
+uv run iu-ai-engineer reaper install --profile leandro-admin             # mostra o que será criado
+uv run iu-ai-engineer reaper install --yes --profile leandro-admin
+AWS_PROFILE=iu-ds uv run iu-ai-engineer reaper status                   # instalado, rate(10 minutes)
+AWS_PROFILE=iu-ds uv run iu-ai-engineer reaper run --dry-run --profile leandro-admin   # o que apagaria agora
+```
+
+Quota de endpoint: confira `ml.g6.xlarge for endpoint usage` (seção 5); o `deploy` usa a mesma
+família da instância de treino por padrão (a mais barata em que o modelo cabe).
+
 ## Alternativa: IAM Identity Center
 
 Para reproduzir o login da empresa (permission sets), é preciso ativar o IAM Identity Center
@@ -214,4 +259,6 @@ conta da empresa (ver `TODO.md`).
 - [x] Bucket de tracking acessível pelo `iu-ds`
 - [x] Execution role criada e `iam:PassRole` permitido
 - [ ] Spike F0 rodado
+- [ ] Reaper instalado (`reaper install --yes`) e `reaper status` ok no `iu-ds`
+- [ ] Quota de endpoint para ml.g6.xlarge conferida
 - [ ] Teste da role `AWSReservedSSO_*` (conta da empresa)

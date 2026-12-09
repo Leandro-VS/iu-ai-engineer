@@ -31,6 +31,11 @@ def run_url(
     return f"{base_url(host, port)}?{urlencode(query)}"
 
 
+def playground_url(endpoint: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
+    """Link que abre o studio na aba Playground com o endpoint já escolhido."""
+    return f"{base_url(host, port)}?{urlencode({'tab': 'playground', 'endpoint': endpoint})}"
+
+
 def probe(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 1.0) -> dict | None:
     """Dados do studio aberto nesse endereço, ou None se não houver um (ou se for outro app)."""
     try:
@@ -59,6 +64,7 @@ def studio_links(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     timeout: float = 1.0,
+    endpoint: str | None = None,
 ) -> dict[str, Any]:
     """O que o agente precisa para mandar o usuário ao studio: se está aberto, links e o comando."""
     running = probe(host, port, timeout)
@@ -66,6 +72,8 @@ def studio_links(
     if job_name:
         out["run_url"] = run_url(job_name, host, port)
         out["mlflow_url"] = run_url(job_name, host, port, tab="mlflow")
+    if endpoint:
+        out["playground_url"] = playground_url(endpoint, host, port)
     if running is None:
         out["start_command"] = start_command(bucket, profile)
     else:

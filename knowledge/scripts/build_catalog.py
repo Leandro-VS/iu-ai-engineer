@@ -31,6 +31,9 @@ DLC_DATA = (
 )
 FRAMEWORKS = {"pytorch": "pytorch-training"}  # framework do SDK → repositório da DLC
 MIN_VERSION = (2, 0)
+# Imagens de inferência (F4): LMI (djl-inference) com vLLM. Adapters LoRA como inference
+# components exigem LMI >= 0.31.0.
+INFERENCE = {"djl-lmi": (0, 31)}
 
 
 def sdk_config(framework: str) -> dict:
@@ -47,6 +50,36 @@ def dlc_data(repository: str, minor: str, processor: str) -> dict | None:
         if exc.code == 404:
             return None
         raise
+
+
+def inference_images() -> list[dict]:
+    """Entradas das imagens de inferência, a partir do JSON do SDK (sem rede)."""
+    out = []
+    for framework, minimum in INFERENCE.items():
+        path = resources.files("sagemaker.core") / "image_uri_config" / f"{framework}.json"
+        for version, spec in json.loads(path.read_text())["versions"].items():
+            parts = tuple(int(p) for p in version.split(".")[:2])
+            if parts < minimum or "registries" not in spec:
+                continue
+            tag = spec["tag_prefix"]
+            out.append(
+                {
+                    "framework": framework,
+                    "version": version,
+                    "py_version": "",
+                    "processor": "gpu",
+                    "scope": "inference",
+                    "repository": spec["repository"],
+                    "tag": tag,
+                    "full_tags": [],
+                    "cuda": tag.rsplit("-", 1)[-1],
+                    "os": None,
+                    "ga": None,
+                    "eop": None,
+                    "registries": spec["registries"],
+                }
+            )
+    return out
 
 
 def build() -> dict:
@@ -79,6 +112,7 @@ def build() -> dict:
                             "registries": spec["registries"],
                         }
                     )
+    images += inference_images()
     images.sort(
         key=lambda i: (
             i["framework"],

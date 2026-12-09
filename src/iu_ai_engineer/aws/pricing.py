@@ -25,6 +25,16 @@ FALLBACK_PRICES_USD_PER_HOUR = {
     ("us-east-1", "ml.g4dn.xlarge"): 0.736,
     ("us-east-1", "ml.g5.xlarge"): 1.41,
 }
+# Hosting (endpoints de inferência, F4), mesma ideia: só quando a Price List API não responde.
+FALLBACK_HOSTING_USD_PER_HOUR = {
+    ("us-east-1", "ml.g5.xlarge"): 1.408,
+    ("us-east-1", "ml.g6.xlarge"): 1.0064,
+}
+SCOPES = {
+    # escopo → (valor do atributo component, trecho do usagetype)
+    "training": ("training", "Train:"),
+    "hosting": ("hosting", "Host:"),
+}
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,11 @@ class Price:
 
 
 def _training_price_from_products(products: list[str], instance_type: str) -> float | None:
+    return _price_from_products(products, instance_type, "training")
+
+
+def _price_from_products(products: list[str], instance_type: str, scope: str) -> float | None:
+    component_name, usage_part = SCOPES[scope]
     for raw in products:
         product = json.loads(raw)
         attrs = product.get("product", {}).get("attributes", {})
@@ -45,7 +60,7 @@ def _training_price_from_products(products: list[str], instance_type: str) -> fl
             continue
         if "spot" in usage.lower():
             continue
-        if component != "training" and "Train:" not in usage:
+        if component != component_name and usage_part not in usage:
             continue
         for term in product.get("terms", {}).get("OnDemand", {}).values():
             for dim in term.get("priceDimensions", {}).values():
@@ -55,11 +70,11 @@ def _training_price_from_products(products: list[str], instance_type: str) -> fl
     return None
 
 
-_CACHE: dict[tuple[str, str], float | None] = {}
+_CACHE: dict[tuple[str, str, str], float | None] = {}
 
 
-def _lookup(client: Any, instance_type: str, region: str) -> float | None:
-    key = (region, instance_type)
+def _lookup(client: Any, instance_type: str, region: str, scope: str = "training") -> float | None:
+    key = (region, instance_type, scope)
     if key not in _CACHE:
         products: list[str] = []
         for page in client.get_paginator("get_products").paginate(
@@ -70,20 +85,29 @@ def _lookup(client: Any, instance_type: str, region: str) -> float | None:
             ],
         ):
             products += page["PriceList"]
-        _CACHE[key] = _training_price_from_products(products, instance_type)
+        _CACHE[key] = _price_from_products(products, instance_type, scope)
     return _CACHE[key]
 
 
 def training_price(session: Any, instance_type: str, region: str) -> Price:
     """Preço on-demand de training para a instância, com a origem do valor."""
+    return _price(session, instance_type, region, "training", FALLBACK_PRICES_USD_PER_HOUR)
+
+
+def hosting_price(session: Any, instance_type: str, region: str) -> Price:
+    """Preço on-demand de hosting (endpoint de inferência) para a instância."""
+    return _price(session, instance_type, region, "hosting", FALLBACK_HOSTING_USD_PER_HOUR)
+
+
+def _price(session: Any, instance_type: str, region: str, scope: str, fallbacks: dict) -> Price:
     try:
         client = session.client("pricing", region_name=PRICING_REGION)
-        usd = _lookup(client, instance_type, region)
+        usd = _lookup(client, instance_type, region, scope)
         if usd is not None:
             return Price(instance_type, region, usd, "price-list-api")
     except Exception:  # sem permissão pricing:GetProducts, sem rede, etc.
         pass
-    fallback = FALLBACK_PRICES_USD_PER_HOUR.get((region, instance_type))
+    fallback = fallbacks.get((region, instance_type))
     if fallback is not None:
         return Price(instance_type, region, fallback, "fallback-aproximado")
     return Price(instance_type, region, None, "indisponível")

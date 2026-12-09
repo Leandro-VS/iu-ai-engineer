@@ -211,6 +211,8 @@ Avise o usuário da recomendação e do motivo, e só edite o `job.yaml` com o o
    até agora; no fim, o relatório de tempo e custo) e conta o essencial no chat. Para o usuário
    ver por conta própria, o caminho padrão é o studio (seção abaixo). O painel no terminal,
    `iu-ai-engineer status <job> --watch`, é a opção para quem prefere o terminal.
+8. Treino concluído: ofereça testar o modelo num endpoint temporário, com comparação lado a lado
+   com o modelo base (skill `test-endpoint`). Não crie endpoint sem o plano e o ok do usuário.
 
 ## Acompanhar no studio
 

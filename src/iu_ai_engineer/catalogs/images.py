@@ -92,6 +92,22 @@ def resolve(
     return Image(entry, region)
 
 
+def resolve_inference(framework: str, version: str, region: str) -> Image:
+    """Imagem de inferência (ex.: djl-lmi, para o endpoint de teste da F4)."""
+    entries = [
+        i
+        for i in load_catalog()["images"]
+        if i.get("scope") == "inference" and i["framework"] == framework
+    ]
+    match = next((i for i in entries if i["version"] == version), None)
+    if match is None:
+        available = ", ".join(i["version"] for i in entries)
+        raise ImageNotFound(f"{framework} {version} não está no catálogo. Disponíveis: {available}")
+    if region not in match["registries"]:
+        raise ImageNotFound(f"A imagem {match['tag']} não está disponível na região {region}.")
+    return Image(match, region)
+
+
 def find_by_uri(uri: str) -> Image | None:
     """A imagem do catálogo que corresponde a uma URI informada no job.yaml, se houver."""
     match = URI_RE.match(uri)
@@ -111,6 +127,8 @@ def latest(framework: str = "pytorch", processor: str = "gpu") -> dict[str, Any]
     images = [
         i
         for i in load_catalog()["images"]
-        if i["framework"] == framework and i["processor"] == processor
+        if i["framework"] == framework
+        and i["processor"] == processor
+        and i.get("scope", "training") == "training"
     ]
     return max(images, key=lambda i: [int(p) for p in i["version"].split(".")], default=None)

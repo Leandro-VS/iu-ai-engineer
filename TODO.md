@@ -126,6 +126,23 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
         bloqueio com spot, aviso de pools disponíveis que não casam, reaproveitamento provável,
         cache do pip, status do pool no relatório, `warm-pool list` e `warm-pool stop`.
         Falta validar com jobs reais (exige quota de warm pool na conta).
+## F4 · Playground (implementada em 05/12/2026; validação real pendente)
+
+- [x] Plano do deploy com hash (instância pela VRAM, preço de hosting, TTL, bloqueios), endpoint
+      de inference components via boto3 (model, endpoint config, endpoint, IC base, IC adapter),
+      `deploy_pending`/`teardown_pending` para o agente, `invoke --compare`, `endpoints list`.
+- [x] Comparação lado a lado só para adapters (LoRA/QLoRA); modelo inteiro mostra só o treinado.
+- [x] Reaper: Lambda + EventBridge (`reaper install|status|uninstall|run`), `deploy` bloqueia sem.
+- [x] Aba Playground no studio; prompts como traces no MLflow, religados se o run for refeito.
+- [x] Skill `test-endpoint` reescrita; evals 25 a 28 (simuladas).
+- [ ] Validar na conta de teste: deploy real de um adapter LoRA e de um QLoRA (versão do LMI,
+      formato da resposta do chat, tempo de subida), quota de endpoint, teardown, reaper apagando
+      um endpoint vencido (TTL curto de teste) e evals reais no Claude Code + Sonnet.
+- [ ] Confirmar o `Invocations` do CloudWatch em endpoints de inference components (dimensões);
+      hoje o reaper usa a tag `iu:last-invoked` e a métrica como reforço.
+- [ ] Deploy de full fine-tuning (quando a tarefa entrar): só o modelo treinado, sem comparação.
+- [ ] Studio: botão de deploy a partir do run (com o plano e o ok), se fizer sentido na F5.
+
 - [ ] F5 (depois da F4): submissão pelo studio a partir de um `job.yaml` existente, gravando as
       edições de volta no arquivo antes de submeter
 
@@ -207,9 +224,10 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
 - [x] aws-auth: `aws sso login` × `aws login`, cache do SSO, `--no-browser`/`--remote`,
       `SignInLocalDevelopmentAccess`, aviso sobre chaves de longo prazo.
 - [x] Roadmap de técnicas: critérios de escolha entre SFT, DPO, RLVR e RLAIF.
-- [ ] Corpus: skills `hf-cloud-*` de deploy (huggingface/skills) quando a F4 começar.
-- [ ] F4: reaproveitar as regras das skills de deploy da HF (container vLLM em vez de TGI,
-      IAM preflight, teardown verificado) na `test-endpoint`.
+- [ ] Corpus: skills `hf-cloud-*` de deploy (huggingface/skills) e docs do LMI (adapters,
+      inference components) no `docs search`.
+- [x] F4: regras de deploy na `test-endpoint` (container vLLM/LMI, preflight do reaper, teardown
+      verificado até `deleted`).
 - [ ] Roadmap de técnicas: avaliar o serverless model customization da AWS (SFT, DPO, RLVR) como
       backend para DPO/RLVR em vez de implementar no template.
 - [ ] Auditoria: identificar as chamadas do iu-ai-engineer no user-agent do boto3
@@ -377,7 +395,37 @@ pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os r
       evals nesse arranjo antes de liberar as skills.
 - [ ] F3: instalação do studio (MLflow, Gradio) nos laptops da empresa, portas locais, leitura do
       S3 com KMS.
-- [ ] F4: SCPs para endpoints, VPC, imagem de inferência, permissões do reaper (TTL) na conta.
+- [ ] F4: ver "F4 · Endpoint e reaper na conta da empresa" abaixo.
+
+### F4 · Endpoint e reaper na conta da empresa (anotado em 09/12/2026)
+
+A solução atual vale para a conta de teste: o CLI cria o endpoint via boto3 com as credenciais do
+usuário, e um admin instala o reaper (IAM role + Lambda + EventBridge) com `reaper install`. Na
+conta da empresa isso **não vai servir**: o deploy do endpoint terá que ser feito de outro jeito.
+O que provavelmente quebra:
+- Usuário criando IAM role, Lambda e regra do EventBridge pelo CLI: na empresa, recursos assim
+  saem por IaC (Terraform/pipeline) e revisão, não de um laptop.
+- Cientista criando endpoint direto (`CreateModel`, `CreateEndpointConfig`, `CreateEndpoint`,
+  `CreateInferenceComponent`) e passando a execution role: pode estar negado por SCP ou exigir
+  VPC, KMS, tags e imagens aprovadas.
+- `ReaperCheck` (`lambda:GetFunction`, `events:DescribeRule`) pode não ser concedido, ou o
+  mecanismo de limpeza pode ser outro (a plataforma pode já ter TTL/limpeza própria).
+- Lambda do reaper sem acesso à API do SageMaker se precisar rodar em VPC sem internet.
+
+O que levantar na empresa:
+- [ ] Quem pode criar endpoints e por qual caminho (console, pipeline, Service Catalog, time de
+      plataforma), e se existe um padrão interno de endpoint de teste com TTL.
+- [ ] SCPs e tag policies para SageMaker hosting; VPC, KMS, network isolation obrigatórios.
+- [ ] Imagem de inferência permitida (LMI/vLLM da AWS ou espelho interno no ECR).
+- [ ] Como a limpeza por TTL é garantida (reaper próprio da plataforma? Config rules? budget?).
+
+Como adaptar o código quando soubermos (não decidido):
+- Separar o deploy em backends: o atual (boto3 direto, conta de teste) e um da empresa (ex.:
+  disparar o pipeline/IaC ou chamar a API da plataforma), mantendo o mesmo plano com hash, o
+  `deploy_pending` e o `invoke`/Playground.
+- Tornar a checagem do reaper configurável (Lambda do iu-ai-engineer, mecanismo externo da
+  plataforma, ou desligada quando a própria governança garante o TTL), sem perder a regra de
+  "nenhum endpoint sem limpeza garantida".
 - [ ] F5: os mesmos riscos da F1, a partir do studio.
 
 ## Roadmap

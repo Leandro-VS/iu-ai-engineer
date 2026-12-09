@@ -82,7 +82,26 @@ no MLflow, o botão de tema da própria UI (a escolha fica salva no navegador).
 O assistente de IA do MLflow (chat que roda comandos na máquina) fica desligado no studio: a API
 dele responde 404 e o botão e o painel não aparecem.
 
-## Estado atual (F3 concluída)
+## Testar o modelo (F4)
+
+```bash
+iu-ai-engineer deploy <job>                       # plano: instância, US$/h, pior caso e TTL
+iu-ai-engineer deploy <job> --yes --plan-hash <h> # cria (no terminal, espera ~5-15 min)
+iu-ai-engineer invoke iu-<job> "pergunta" --compare   # modelo treinado × modelo base
+iu-ai-engineer endpoints list                     # ativos, TTL restante e custo até agora
+iu-ai-engineer teardown iu-<job> --yes            # apaga tudo
+```
+
+- O endpoint usa o container LMI (vLLM) com o modelo base do cache central e o adapter do treino
+  em cima. Por isso o mesmo endpoint responde com e sem o adapter: a comparação lado a lado (só
+  para LoRA/QLoRA) não custa nada a mais.
+- Na aba **Playground** do studio: chat lado a lado, system prompt, temperatura e botão para
+  apagar. Cada prompt vira um trace no run do treino (aba MLflow).
+- TTL: o reaper (Lambda na conta) apaga o endpoint após 1 h sem uso ou 8 h de vida. Um admin
+  instala uma vez por conta e região com `iu-ai-engineer reaper install --yes`; sem ele, o
+  `deploy` não cria endpoint.
+
+## Estado atual (F4 implementada; validação real pendente)
 
 | Comando | Estado |
 | --- | --- |
@@ -92,7 +111,7 @@ dele responde 404 e o botão e o painel não aparecem.
 | `init`, `set`, `estimate`, `submit`, `status`, `logs`, `metrics`, `models cache`, `models list`, `warm-pool` | Funciona (F1) |
 | `size`, `images resolve`, `images list`, `docs search`, `docs show`, `docs sources` | Funciona (F2) |
 | `studio`, `datasets upload` | Funciona (F3, validada na conta de teste) |
-| `deploy`, `invoke`, `teardown` | F4 |
+| `deploy`, `invoke`, `teardown`, `endpoints list`, `reaper` | Implementado (F4); falta validar na conta de teste |
 
 O módulo de tracking (`src/iu_ai_engineer/tracking/`) já grava métricas no S3 seguindo o
 contrato do design e tem um callback para o Hugging Face Trainer. O cache central de modelos

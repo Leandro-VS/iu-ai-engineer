@@ -11,6 +11,7 @@ sagemaker:DescribeTrainingJob, pricing:GetProducts) e, para os logs, as do `logs
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -315,6 +316,10 @@ class StudioSync:
             start = _ms((job or {}).get("CreationTime")) or _ms((plan or {}).get("submitted_at"))
             run_id = self.store.create_run(name, project or NO_PROJECT, start)
             self.store.set_tags(run_id, {VERSION_TAG: SYNC_VERSION})
+            # Prompts do playground gravados antes de o run ser (re)criado voltam para o run.
+            with contextlib.suppress(Exception):
+                exp_id = self.store.experiment_id(project or NO_PROJECT)
+                self.store.relink_traces(name, run_id, exp_id)
             action = "criado"
         else:
             run_id = existing.info.run_id

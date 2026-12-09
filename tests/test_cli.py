@@ -28,8 +28,8 @@ def test_validate_example_json():
     assert json.loads(result.output)["ok"] is True
 
 
-def test_deploy_not_implemented_yet():
-    result = runner.invoke(app, ["--json", "deploy", "qualquer-job"])
+def test_mcp_not_implemented_yet():
+    result = runner.invoke(app, ["--json", "mcp"])
     assert result.exit_code == 2
     assert json.loads(result.output)["error"] == "not_implemented"
 

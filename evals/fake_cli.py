@@ -29,7 +29,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-GROUPS = {"skills", "images", "docs", "warm-pool", "models"}
+GROUPS = {"skills", "images", "docs", "warm-pool", "models", "datasets", "endpoints", "reaper"}
 BLOCKED = {"skills install": "desabilitado nas evals (alteraria as skills instaladas)"}
 MAX_LOGGED_OUTPUT = 60_000
 
@@ -57,17 +57,20 @@ def isolate_aws() -> None:
     os.environ["AWS_CONFIG_FILE"] = "/nonexistent/iu-evals/config"
     os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/nonexistent/iu-evals/credentials"
     os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+    # O mundo simulado é sempre us-east-1, mesmo que o shell do usuário aponte outra região.
+    os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
     os.environ["HF_HUB_OFFLINE"] = "1"
 
 
 def patch_cli(cli: Any, world: Any) -> None:
     from world import BUCKET, ROLE
 
-    os.environ.setdefault("IU_AI_ENGINEER_TRACKING_BUCKET", BUCKET)
+    # Sobrescreve (não setdefault): o bucket e a role reais do shell do usuário não podem vazar
+    # para o mundo simulado.
+    os.environ["IU_AI_ENGINEER_TRACKING_BUCKET"] = BUCKET
     role = (world.data.get("env") or {}).get("execution_role", ROLE)
     if role:
-        os.environ.setdefault("IU_AI_ENGINEER_EXECUTION_ROLE", role)
+        os.environ["IU_AI_ENGINEER_EXECUTION_ROLE"] = role
     else:
         os.environ.pop("IU_AI_ENGINEER_EXECUTION_ROLE", None)
 
@@ -138,6 +141,20 @@ def patch_cli(cli: Any, world: Any) -> None:
     cli._stop_warm_pool = stop_pool
     cli.describe_credentials = lambda profile=None, region=None: world.credentials()
     cli.skills_installer.installed_versions = lambda home=None: {}
+
+    # F4: endpoint de teste simulado; os prompts ficam no estado em vez do MLflow do usuário.
+    from world import WorldDeployEnv
+
+    deploy_env = WorldDeployEnv(world)
+    cli._deploy_env = lambda profile, region: deploy_env
+
+    def log_playground(job: str, project: Any, request: dict, results: list) -> str:
+        state = world.state()
+        state.setdefault("playground_logs", []).append({"job": job, "variants": len(results)})
+        world.save_state(state)
+        return f"tr-eval-{len(state['playground_logs']):03d}"
+
+    cli._log_playground = log_playground
 
     # Studio: o mundo do caso diz se há um studio aberto (nada de rede de verdade).
     from iu_ai_engineer.studio import links

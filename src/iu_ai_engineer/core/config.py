@@ -67,5 +67,11 @@ class EndpointTTL:
     max_seconds: int = 8 * 3600
 
 
+# Endpoint de teste (F4): container LMI (djl-inference, vLLM) e tamanho máximo de contexto.
+# TODO(validar): confirmar a versão no primeiro deploy real com adapter (>= 0.31.0 é o mínimo
+# para inference component adapters; versões novas trazem vLLM mais recente).
+DEPLOY_LMI_VERSION = "0.33.0"
+DEPLOY_MAX_MODEL_LEN = 4096
+
 JOB_LIMIT_DEFAULTS = JobLimitDefaults()
 ENDPOINT_TTL = EndpointTTL()
