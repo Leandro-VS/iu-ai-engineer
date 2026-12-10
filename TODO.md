@@ -126,8 +126,9 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
         bloqueio com spot, aviso de pools disponíveis que não casam, reaproveitamento provável,
         cache do pip, status do pool no relatório, `warm-pool list` e `warm-pool stop`.
         Falta validar com jobs reais (exige quota de warm pool na conta).
-- [ ] F5 (próxima fase; a F4 foi adiada): submissão pelo studio a partir de um `job.yaml` existente, gravando as
-      edições de volta no arquivo antes de submeter
+- [x] F5 (submissão pelo studio): descartada em 10/12/2026. O agente é a interface de
+      configuração e submissão; o studio só acompanha. Implementação de referência no branch
+      `f5-studio-submit`.
 
 ## F4 · Playground (adiada em 09/12/2026 para a conta da empresa)
 
@@ -439,7 +440,6 @@ Como adaptar o código (não decidido):
 - Checagem do reaper configurável (Lambda do iu-ai-engineer, mecanismo da plataforma, ou
   desligada quando a governança já garante o TTL), sem perder a regra de "nenhum endpoint sem
   limpeza garantida".
-- [ ] F5: os mesmos riscos da F1, a partir do studio.
 
 ## Roadmap
 

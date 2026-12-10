@@ -80,11 +80,11 @@ cache, custo de pior caso (preço da Price List API × duração máxima), limit
 pool, tags e a **configuração completa do treino** (dataset, tarefa, todos os hiperparâmetros),
 além de avisos e bloqueios (dataset inexistente, custo acima do teto, sem role, sem imagem, spot
 com warm pool). O mesmo plano, em `--json`, alimenta a confirmação no CLI, o resumo que o agente
-mostra antes de pedir o ok e, na F3/F5, a revisão do studio.
+mostra antes de pedir o ok.
 
 - Toda edição vai para o `job.yaml`: à mão, pelo agente ou com `iu-ai-engineer set chave=valor`,
-  que valida pelo schema antes de gravar e preserva os comentários. O studio (F5) grava de volta
-  no arquivo antes de submeter.
+  que valida pelo schema antes de gravar e preserva os comentários. A configuração e a submissão
+  são feitas pelo agente (ou pelo CLI); o studio não edita nem submete jobs (F5 descartada).
 - O plano destaca o que mudou em relação ao template do `init` e ao último run com o mesmo nome
   (lido de `runs/<job>/plan.json`).
 - O plano tem um hash que cobre só o que será submetido. Num terminal, o `submit` mostra o plano
@@ -408,6 +408,15 @@ responde `upload_required` com o comando `iu-ai-engineer datasets upload <arquiv
 que o usuário roda no terminal (com barra de progresso). Não pede permissão nova: o `s3:PutObject`
 no bucket de tracking já existe.
 
+## Submissão pelo studio (F5, descartada)
+
+**Descartada em 10/12/2026.** O objetivo do projeto é o agente fazer o trabalho: ele edita o
+`job.yaml` (`set`), mostra o plano, pede o ok e submete pelo CLI. Uma tela para configurar e
+submeter não acrescenta nada a isso. O studio continua só para acompanhar (runs, run ao vivo,
+MLflow). A aba Submeter chegou a ser implementada (formulário que grava só o que mudou, revisão do
+plano, submissão com o hash conferido, "Novo run a partir deste") e ficou no branch `f5-studio-submit`
+como referência, não validada na AWS.
+
 ## Playground (F4, adiada)
 
 **Adiada em 09/12/2026.** O deploy do endpoint de teste só será implementado na conta da empresa,
@@ -481,7 +490,8 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Modelos | Cache miss resolvido por um job de cache dedicado (training job em CPU), nunca no laptop | Decidido |
 | Tracking | Flush ~30 s, polling 10–30 s; métricas loss, lr, grad_norm, throughput, memória de GPU | Decidido |
 | Execução | Plano com hash; `submit --yes` exige `--plan-hash`; confirmação interativa no terminal | Decidido |
-| Execução | Edições sempre no `job.yaml` (`init`, `set`, agente, studio) | Decidido |
+| Execução | Edições sempre no `job.yaml` (`init`, `set`, agente) | Decidido |
+| Studio | Só acompanha: configurar e submeter é trabalho do agente (F5, aba Submeter, descartada em 10/12/2026) | Decidido |
 | Execução | Checkpoints desligados por padrão; a skill recomenda quando ligar | Decidido |
 | Execução | Warm pool desligado por padrão; editável antes de submeter; incompatível com spot | Decidido |
 | Custo | Custo pela Price List API × tempo faturado; sem cost allocation tags | Decidido |
@@ -528,9 +538,10 @@ flowchart TB
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
   F4["F4 · Playground (adiada para a conta da empresa)<br/>referência no branch f4-playground-conta-teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
-  F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
+  F5["F5 · Submissão pelo studio (descartada)<br/>referência no branch f5-studio-submit"]
   F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
-  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F5 --> F6
+  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F6
+  G3 -.-x F5
   G3 -.-> F4 --> G4
 ```
 
