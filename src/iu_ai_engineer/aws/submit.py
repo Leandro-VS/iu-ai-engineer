@@ -453,7 +453,11 @@ def submit_job(
     log: Callable[[str], None] = print,
     wait_cache: bool = True,
     retry_cache: bool = False,
+    interactive_upload: bool | None = None,
 ) -> SubmitResult:
+    """`interactive_upload`: uma pessoa acompanhando (terminal, studio) pode enviar datasets
+    grandes; sem ela (agente), arquivos acima do limite pedem o `datasets upload` antes.
+    Por padrão segue `wait_cache`."""
     if not plan.ready:
         raise SubmitError("O plano tem bloqueios; corrija antes de submeter.")
     sdk = _sdk()
@@ -464,7 +468,8 @@ def submit_job(
     )
     tags = [sdk["Tag"](key=k, value=v) for k, v in plan.tags.items()]
 
-    upload_datasets(plan, env, log, interactive=wait_cache)
+    interactive = wait_cache if interactive_upload is None else interactive_upload
+    upload_datasets(plan, env, log, interactive=interactive)
 
     cache_job = None
     if plan.model.cache == "miss":

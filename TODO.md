@@ -126,8 +126,22 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
         bloqueio com spot, aviso de pools disponíveis que não casam, reaproveitamento provável,
         cache do pip, status do pool no relatório, `warm-pool list` e `warm-pool stop`.
         Falta validar com jobs reais (exige quota de warm pool na conta).
-- [ ] F5 (próxima fase; a F4 foi adiada): submissão pelo studio a partir de um `job.yaml` existente, gravando as
-      edições de volta no arquivo antes de submeter
+
+## F5 · Submissão pelo studio (implementada em 09/12/2026; validação real pendente)
+
+- [x] Aba Submeter: escolhe um `job.yaml` da pasta de trabalho (`--workdir`, padrão a pasta
+      atual), formulário, "Salvar e revisar" grava só o que mudou (comentários preservados) e
+      mostra o plano; submissão com confirmação do plano e hash conferido na hora.
+- [x] Submissão em segundo plano com log (datasets locais, espera do job de cache), sync do run
+      e botão "Abrir o run"; dimensionamento com "Usar <instância>"; "Novo run a partir deste" na
+      aba Run; link direto (`?tab=submit&job=`, `studio --check --job-file`).
+- [x] `set_values` remove chaves; `submit_job(interactive_upload=...)`.
+- [x] Skill `sagemaker-training` (seção "Revisar e submeter pelo studio") e eval 29.
+- [ ] Validar na conta de teste: abrir o studio na pasta de um job, editar, revisar, submeter
+      (com e sem cache miss), acompanhar até "Treino enviado" e abrir o run.
+- [ ] Studio fechado durante a espera do cache: o treino não sai (igual ao terminal). Avaliar
+      retomar a submissão pendente quando o studio abrir de novo.
+- [ ] Criar job novo pelo studio (equivalente ao `init`), se fizer falta.
 
 ## F4 · Playground (adiada em 09/12/2026 para a conta da empresa)
 

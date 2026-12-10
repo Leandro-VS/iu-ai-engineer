@@ -616,3 +616,31 @@ def test_cache_job_shows_alone_then_joins_the_training_run(store):
     listed = runs_page.render(store.records())
     assert 'data-iu-job="qwen-1"' in listed and 'data-iu-job="iu-model-cache-1"' not in listed
     assert not store.record(cache_name).tags.get("iu.model_id")  # cache não vira Logged model
+
+
+def test_new_run_from_existing_run_opens_its_job_yaml(store, tmp_path):
+    from iu_ai_engineer.core.job_file import init_job
+    from iu_ai_engineer.studio.app import build_app
+
+    name = "qwen-suporte-2026-12-02-12-00-00-000"
+    world = {name: {"job": job(name, "Completed"), "files": {"plan.json": plan(name)}}}
+    world[name]["files"]["plan.json"]["config"]["spec"]["name"] = "qwen-suporte"
+    sync = make_sync(store, world)
+    sync.sync_all()
+    workdir = tmp_path / "repo"
+    init_job(workdir, {"name": "qwen-suporte", "project": "atendimento"})
+    demo = build_app(
+        store,
+        sync,
+        submit={"workdir": workdir, "plan_env": None, "submit": None, "bucket": "b"},
+    )
+    cb = _callbacks(demo)
+    value, tabs = cb["rerun"](name)
+    assert value["value"] == str((workdir / "job.yaml").resolve())
+    assert tabs.selected == "submit"
+    # Sem job.yaml com esse name na pasta: aviso, nada muda.
+    (workdir / "job.yaml").write_text(
+        (workdir / "job.yaml").read_text().replace("qwen-suporte", "x")
+    )
+    value, tabs = cb["rerun"](name)
+    assert value == {"__type__": "update"} or "value" not in value

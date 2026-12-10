@@ -1,6 +1,6 @@
 ---
 name: sagemaker-training
-description: Use para treino e fine-tuning de LLM (SFT com LoRA ou QLoRA) no SageMaker com o iu-ai-engineer - criar ou editar o job.yaml, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job (no chat ou no navegador, pelo studio e pelos gráficos do MLflow), pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool.
+description: Use para treino e fine-tuning de LLM (SFT com LoRA ou QLoRA) no SageMaker com o iu-ai-engineer - criar ou editar o job.yaml, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job (no chat ou no navegador, pelo studio e pelos gráficos do MLflow), pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool, e revisar ou submeter um job.yaml pela aba Submeter do studio.
 ---
 
 # Criar e submeter um fine-tuning no SageMaker
@@ -239,6 +239,25 @@ usuário quiser ver o job, os gráficos ou os logs.
    - "Uso da instância: sem permissão": falta `cloudwatch:GetMetricData` na política do
      usuário (guia de setup do projeto). O resto do studio funciona.
    - Job que não aparece: o studio sincroniza a cada 15 s; o `run_url` sincroniza o job na hora.
+
+## Revisar e submeter pelo studio (aba Submeter)
+
+Para quem prefere formulário a chat, o studio tem a aba **Submeter**: escolhe um `job.yaml` da
+pasta onde o studio foi aberto, edita os campos (modelo, dados, instância, limites,
+hiperparâmetros), grava de volta no arquivo (só o que mudou, com os comentários), mostra o plano
+e submete depois que o usuário confirma o plano revisado. Na aba Run, **Novo run a partir deste**
+abre o `job.yaml` daquele run para ajustar e submeter de novo.
+
+- Ofereça quando o usuário quiser revisar ou ajustar o job "na tela", ou repetir um run com
+  mudanças. Continua valendo: quem aprova é o usuário, na tela; você não submete pelo studio.
+- Link direto: `iu-ai-engineer --json studio --check --job-file <caminho do job.yaml>` devolve
+  `submit_url`. Studio fechado: passe o `start_command`, rodado **na pasta do projeto** (a aba
+  procura `job.yaml` na pasta atual; ou `--workdir <pasta>`).
+- O studio só edita jobs que existem. Para um job novo, crie com `init` (fluxo acima).
+- A submissão pelo studio espera o job de cache em cache miss e envia datasets locais grandes:
+  avise que o studio precisa ficar aberto até aparecer "Treino enviado".
+- Edições feitas pelo studio vão para o `job.yaml`: se você estiver no meio de um fluxo pelo chat,
+  rode o `estimate` de novo antes de submeter (o hash do plano muda).
 
 ## Exemplo de job.yaml
 

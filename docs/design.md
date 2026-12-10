@@ -380,6 +380,44 @@ já está no MLflow local; `--no-mlflow` tira a aba MLflow. Sem telemetria do ML
 
 Validada na conta de teste em 05/12/2026 (checklist em `TODO.md`): runs existentes, job ao vivo, job com erro, comparação e modelo treinado no MLflow, uso da instância, cache miss e dataset local pelo agente, evals 22 a 24 (3/3 no Claude Code + Sonnet).
 
+## Submissão pelo studio (F5)
+
+**Aba Submeter (implementada em 09/12/2026; validação real pendente).** Edita um `job.yaml` que já
+existe, grava de volta, revisa o plano e submete, com as mesmas regras do CLI e do agente:
+
+1. **Escolher o arquivo.** A aba procura `job.yaml` na pasta de trabalho do studio (a pasta onde
+   ele foi aberto, ou `--workdir`), até 4 níveis, sem pastas ocultas e venvs. Arquivos fora dessa
+   pasta são recusados. O studio nunca cria um job do zero: isso é o `init` (ou o agente).
+2. **Editar.** Formulário com modelo e dados, instância, limites (duração em horas, teto de custo,
+   spot), checkpoints, warm pool, hiperparâmetros (tabela chave/valor; apagar a linha remove a
+   chave) e, recolhidos, os campos avançados (cache de modelos, execution role, bucket, imagem).
+   Um arquivo inválido abre mesmo assim, com o erro, para ser corrigido pela tela.
+3. **Salvar e revisar.** Grava **só o que mudou** pelo mesmo caminho do `set` (`job_file.set_values`,
+   agora com remoção de chaves): valida pelo schema antes de gravar e preserva os comentários. A
+   tela mostra o que foi gravado (antes → depois) e o plano: instância, preço, pior caso, teto,
+   duração, spot, bloqueios com a correção, avisos, o que mudou desde o último run e o plano
+   completo do CLI (com o hash).
+4. **Confirmar e submeter.** O botão só libera com o plano pronto e a confirmação "Revisei o plano
+   `<hash>`". Qualquer edição no formulário depois da revisão pede revisar de novo. Na hora de
+   submeter, o plano é montado outra vez a partir do arquivo: se o hash mudou (arquivo editado por
+   fora, ambiente mudou), a submissão é recusada — a mesma regra do `--plan-hash`.
+5. **Acompanhar.** A submissão roda em segundo plano, como no terminal: envia datasets locais
+   (inclusive os grandes, porque há uma pessoa acompanhando) e, em cache miss, espera o job de
+   cache antes do treino. O log aparece na aba; com "Treino enviado", o run é sincronizado na hora
+   e o botão **Abrir o run** leva à aba Run. O studio precisa ficar aberto até o envio.
+
+Extras:
+- **Dimensionar a máquina** (recolhido): o mesmo relatório do `size` sobre o `job.yaml` salvo, com
+  o botão "Usar <instância> no formulário".
+- **Novo run a partir deste** (aba Run): abre na aba Submeter o `job.yaml` cujo `name` é o do run
+  (procurado na pasta de trabalho).
+- Link direto: `/?tab=submit&job=<caminho>`; `studio --check --job-file <caminho>` devolve o
+  `submit_url` para o agente mandar ao usuário. A skill `sagemaker-training` explica quando
+  oferecer; o agente nunca submete pelo studio (eval 29).
+- Sem credenciais (`--offline`), a aba não aparece.
+
+Permissões: nenhuma nova; a aba usa as mesmas do `estimate`, do `size` e do `submit`.
+
 ## Cache miss com o agente
 
 No terminal, o `submit` em cache miss roda o job de cache e espera, mostrando a fase. Com `--json`
@@ -482,6 +520,7 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Tracking | Flush ~30 s, polling 10–30 s; métricas loss, lr, grad_norm, throughput, memória de GPU | Decidido |
 | Execução | Plano com hash; `submit --yes` exige `--plan-hash`; confirmação interativa no terminal | Decidido |
 | Execução | Edições sempre no `job.yaml` (`init`, `set`, agente, studio) | Decidido |
+| Studio | Aba Submeter edita só `job.yaml` existentes da pasta de trabalho; grava só o que mudou; submete com confirmação do plano revisado e hash conferido na hora | Decidido (F5) |
 | Execução | Checkpoints desligados por padrão; a skill recomenda quando ligar | Decidido |
 | Execução | Warm pool desligado por padrão; editável antes de submeter; incompatível com spot | Decidido |
 | Custo | Custo pela Price List API × tempo faturado; sem cost allocation tags | Decidido |
@@ -528,7 +567,7 @@ flowchart TB
   G3{{"Gate: treino acompanhado sem o console da AWS"}}
   F4["F4 · Playground (adiada para a conta da empresa)<br/>referência no branch f4-playground-conta-teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
-  F5["F5 · Submissão pelo studio<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
+  F5["F5 · Submissão pelo studio (implementada; validação real pendente)<br/>edita um job.yaml existente, grava de volta, revisa o plano e submete"]
   F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
   F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F5 --> F6
   G3 -.-> F4 --> G4

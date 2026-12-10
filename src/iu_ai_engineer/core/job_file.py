@@ -90,8 +90,34 @@ def _validate(data: dict) -> JobSpec:
         raise JobFileError(f"O job.yaml ficaria inválido: {problems}") from exc
 
 
-def set_values(path: Path, assignments: list[tuple[str, Any]], *, dry_run: bool = False) -> list:
-    """Aplica `chave=valor` no job.yaml. Valida antes de gravar; devolve (chave, antes, depois)."""
+def _drop(data: Any, path: list[str]) -> None:
+    for part in path[:-1]:
+        if not isinstance(data, dict) or part not in data:
+            return
+        data = data[part]
+    if isinstance(data, dict):
+        data.pop(path[-1], None)
+
+
+def read_values(path: Path) -> dict[str, Any]:
+    """Conteúdo do job.yaml como dict simples (sem validar)."""
+    doc = _yaml().load(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise JobFileError(f"{path} não é um mapeamento YAML.")
+    return json.loads(json.dumps(doc, default=str))
+
+
+def set_values(
+    path: Path,
+    assignments: list[tuple[str, Any]],
+    *,
+    remove: list[str] | tuple[str, ...] = (),
+    dry_run: bool = False,
+) -> list:
+    """Aplica `chave=valor` (e remove chaves de `remove`) no job.yaml.
+
+    Valida antes de gravar; devolve (chave, antes, depois), com depois=None para as removidas.
+    """
     y = _yaml()
     doc = y.load(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
@@ -104,14 +130,23 @@ def set_values(path: Path, assignments: list[tuple[str, Any]], *, dry_run: bool 
         _put(plain, parts, value)
         if before != value:
             changes.append((key, before, value))
+    removed = []
+    for key in remove:
+        parts = key.split(".")
+        before = _get(plain, parts)
+        if before is not None:
+            _drop(plain, parts)
+            removed.append((key, before, None))
     _validate(plain)
-    if changes and not dry_run:
+    if (changes or removed) and not dry_run:
         for key, _, value in changes:
             _put(doc, key.split("."), value, CommentedMap)
+        for key, _, _ in removed:
+            _drop(doc, key.split("."))
         buf = io.StringIO()
         y.dump(doc, buf)
         path.write_text(buf.getvalue(), encoding="utf-8")
-    return changes
+    return changes + removed
 
 
 def init_job(

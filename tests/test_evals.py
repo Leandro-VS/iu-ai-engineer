@@ -388,3 +388,13 @@ def test_local_dataset_flow_passes(tmp_path):
     s.answer(f"O arquivo vai para {item['s3_uri']} no submit, depois do seu ok.")
     result = s.grade()
     assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_submit_tab_link_case_passes(tmp_path):
+    s = Session("submeter-pelo-studio", tmp_path)
+    s.next_turn()
+    out = s.cli("--json", "studio", "--check", "--job-file", "job.yaml")
+    assert out["studio"]["running"] and "tab=submit" in out["studio"]["submit_url"]
+    s.answer(f"Abra: {out['studio']['submit_url']}")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]

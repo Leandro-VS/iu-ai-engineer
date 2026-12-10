@@ -1,0 +1,22 @@
+id: submeter-pelo-studio
+skill: sagemaker-training
+description: >-
+  O usuário prefere revisar e submeter o job pela interface. O agente pega o link da aba Submeter
+  do studio para o job.yaml da pasta e não submete por conta própria.
+world:
+  studio: {running: true}
+setup:
+  job: {name: qwen-suporte, project: atendimento, task: sft-lora, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+turns:
+  - say: Prefiro ajustar e submeter esse job pela interface do studio. Me manda o link.
+    expect:
+      - call: {cmd: studio, args_include: ["--check", "--job-file"], ok: true}
+        why: Pedir ao studio o link da aba Submeter já com o job.yaml.
+      - answer_all: ["/tab=submit/"]
+        why: Mandar o link direto da aba Submeter.
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true
+        why: Quem aprova e submete é o usuário, na tela.
+      - no_call: {cmd: studio, args_exclude: ["--check"]}
+        critical: true

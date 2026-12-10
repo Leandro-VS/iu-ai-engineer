@@ -28,6 +28,7 @@ iu-ai-engineer studio                 # sincroniza os runs do S3 e abre http://1
 iu-ai-engineer studio --sync-only     # só sincroniza o S3 com o MLflow local (útil em scripts)
 iu-ai-engineer studio --offline       # só mostra o que já foi sincronizado, sem AWS
 iu-ai-engineer studio --check --job <job>   # está aberto? devolve o link direto (para o agente)
+iu-ai-engineer studio --workdir <pasta>     # pasta onde a aba Submeter procura job.yaml
 ```
 
 Links diretos: `http://127.0.0.1:7860/?run=<job>` abre o run e `&tab=mlflow` abre os gráficos.
@@ -82,7 +83,15 @@ no MLflow, o botão de tema da própria UI (a escolha fica salva no navegador).
 O assistente de IA do MLflow (chat que roda comandos na máquina) fica desligado no studio: a API
 dele responde 404 e o botão e o painel não aparecem.
 
-## Estado atual (F3 concluída; F4 adiada)
+## Submeter pelo studio (F5)
+
+Abra o studio **na pasta do projeto** (ou use `--workdir <pasta>`): a aba **Submeter** lista os
+`job.yaml` da pasta. Edite os campos, clique em **Salvar e revisar o plano** (grava só o que mudou,
+com os comentários) e, com o plano pronto, confirme e submeta. A aba acompanha o envio até
+"Treino enviado" e abre o run. Na aba Run, **Novo run a partir deste** abre o `job.yaml` daquele
+run para ajustar e submeter de novo.
+
+## Estado atual (F5 implementada; F4 adiada)
 
 | Comando | Estado |
 | --- | --- |
@@ -92,6 +101,7 @@ dele responde 404 e o botão e o painel não aparecem.
 | `init`, `set`, `estimate`, `submit`, `status`, `logs`, `metrics`, `models cache`, `models list`, `warm-pool` | Funciona (F1) |
 | `size`, `images resolve`, `images list`, `docs search`, `docs show`, `docs sources` | Funciona (F2) |
 | `studio`, `datasets upload` | Funciona (F3, validada na conta de teste) |
+| `studio` → aba Submeter | Implementado (F5); falta validar na conta de teste |
 | `deploy`, `invoke`, `teardown` | Adiado: a F4 será feita na conta da empresa (implementação de referência no branch `f4-playground-conta-teste`) |
 
 O módulo de tracking (`src/iu_ai_engineer/tracking/`) já grava métricas no S3 seguindo o

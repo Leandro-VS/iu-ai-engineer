@@ -14,6 +14,7 @@ import importlib.util
 import time
 import warnings
 from pathlib import Path
+from typing import Any
 
 import gradio as gr
 
@@ -78,11 +79,34 @@ CSS = """
 .iu-filters {align-items: flex-end !important; gap: 12px !important; max-width: 820px}
 .iu-filters > div {background: transparent !important; border: none !important;
   box-shadow: none !important; padding: 0 !important}
-#iu-sync-btn {flex: 0 0 auto !important; min-width: 0 !important; width: auto !important;
+#iu-sync-btn, #iu-submit-reload, #iu-size-btn, #iu-discard-btn, #iu-use-btn, #iu-open-run-btn,
+#iu-rerun-btn {
+  flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; white-space: nowrap;
   height: 40px !important; border-radius: 999px !important; padding: 0 18px !important;
   font-weight: 600 !important; background: #FFFFFF !important; border: 1px solid #D4D4D8 !important;
   color: #3F3F46 !important; box-shadow: none !important}
-#iu-sync-btn:hover {background: #F4F4F5 !important}
+#iu-sync-btn:hover, #iu-submit-reload:hover, #iu-size-btn:hover, #iu-discard-btn:hover,
+#iu-use-btn:hover, #iu-open-run-btn:hover, #iu-rerun-btn:hover {background: #F4F4F5 !important}
+#iu-rerun-btn {height: 34px !important; padding: 0 14px !important; font-size: 14px !important}
+/* Aba Submeter (F5) */
+#iu-review-btn {flex: 0 0 auto !important; width: auto !important; white-space: nowrap;
+  padding: 0 20px !important; height: 40px !important}
+.iu-banner {border-radius: 10px; padding: 12px 16px; margin: 8px 0 14px; font-size: 15px}
+.iu-ok {background: #F0FDF4; border: 1px solid #BBF7D0; color: #14532D}
+.iu-bad {background: #FEF2F2; border: 1px solid #FECACA; color: #7F1D1D}
+.iu-wait {background: #EEF2FF; border: 1px solid #C7D2FE; color: #312E81}
+.iu-err {color: #B91C1C !important}
+.iu-h3 {font-size: 15px !important; font-weight: 700 !important; margin: 14px 0 6px !important}
+.iu-list {margin: 0 0 8px 18px !important}
+.iu-list li {margin: 4px 0 !important}
+table.iu-kv {border-collapse: collapse !important; margin: 6px 0 12px !important; font-size: 14px}
+table.iu-kv th, table.iu-kv td {border: none !important;
+  border-bottom: 1px solid #F4F4F5 !important; padding: 6px 14px 6px 0 !important;
+  text-align: left !important; background: transparent !important}
+.iu-details summary {cursor: pointer; color: #52525B; margin: 8px 0}
+.iu-details pre, pre.iu-log {background: #FAFAFA; border: 1px solid #E4E4E7; border-radius: 8px;
+  padding: 12px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; max-height: 420px;
+  overflow: auto}
 .iu-runs-summary {font-size: 16px; color: #3F3F46; margin: 4px 0 14px}
 .iu-runs-summary b {color: #18181B}
 .iu-table-card {background: #FFFFFF; border: 1px solid #E4E4E7; border-radius: 12px;
@@ -272,9 +296,14 @@ def build_app(
     sync: StudioSync | None = None,
     refresh_seconds: float = 10.0,
     mlflow_path: str | None = None,
+    submit: dict[str, Any] | None = None,
 ) -> gr.Blocks:
     """`mlflow_path`: onde a UI do MLflow é servida no mesmo endereço (ex.: "/mlflow"); com ele,
-    o studio ganha a aba MLflow e o botão "abrir este run na aba MLflow"."""
+    o studio ganha a aba MLflow e o botão "abrir este run na aba MLflow".
+
+    `submit`: liga a aba Submeter (F5): `workdir` (onde procurar job.yaml), `plan_env` (fábrica
+    do ambiente do plano), `submit` (função de submissão) e `bucket`.
+    """
 
     def records() -> list:
         return store.records()
@@ -428,8 +457,18 @@ def build_app(
                             scale=0,
                             min_width=0,
                         )
-                run_buttons = ([open_btn] if mlflow_path else []) + (
-                    [refresh_btn] if sync is not None else []
+                    if submit is not None:
+                        rerun_btn = gr.Button(
+                            "Novo run a partir deste",
+                            elem_id="iu-rerun-btn",
+                            visible=False,
+                            scale=0,
+                            min_width=0,
+                        )
+                run_buttons = (
+                    ([open_btn] if mlflow_path else [])
+                    + ([refresh_btn] if sync is not None else [])
+                    + ([rerun_btn] if submit is not None else [])
                 )
                 body = gr.HTML(run_page.body(None))
                 with gr.Row(visible=False, equal_height=False) as bottom:
@@ -441,6 +480,18 @@ def build_app(
                         logs_btn = gr.Button(
                             "Carregar os últimos logs", elem_id="iu-logs-btn", size="sm"
                         )
+            submit_tab = None
+            if submit is not None:
+                from iu_ai_engineer.studio import submit_page
+
+                with gr.Tab("Submeter", id="submit"):
+                    submit_tab = submit_page.build_tab(
+                        Path(submit["workdir"]),
+                        submit["plan_env"],
+                        submit["submit"],
+                        bucket=submit.get("bucket"),
+                        on_submitted=(lambda job: sync.sync_one(job)) if sync is not None else None,
+                    )
             if mlflow_path:
                 with gr.Tab("MLflow", id="mlflow"):
                     with gr.Row(elem_classes="iu-mlflow-bar"):
@@ -476,6 +527,52 @@ def build_app(
             )
         if sync is not None:
             refresh_btn.click(refresh_run, [run], run_outputs)
+
+        if submit_tab is not None:
+
+            def rerun(name: str | None):
+                """Run → aba Submeter com o job.yaml que gerou o run (pelo `name`)."""
+                rec = by_name(name)
+                spec_name = rec.config.get("name") if rec else None
+                path = submit_tab["find_by_name"](spec_name) if spec_name else None
+                if path is None:
+                    gr.Warning(
+                        f"Não achei um job.yaml com name: {spec_name} na pasta do studio "
+                        f"({submit['workdir']}). Abra o studio na pasta do projeto ou use "
+                        "--workdir."
+                    )
+                    return gr.update(), gr.Tabs()
+                return gr.update(value=str(path)), gr.Tabs(selected="submit")
+
+            def open_submitted(key: str | None):
+                job = submit_tab["submitted_job"](key)
+                if not job:
+                    return gr.update(), gr.Tabs()
+                if by_name(job) is None and sync is not None:
+                    sync.sync_one(job)
+                choices = [r.job_name for r in records()]
+                return gr.update(choices=choices, value=job), gr.Tabs(selected="run")
+
+            def open_submit_from_url(request: gr.Request):
+                """`/?tab=submit&job=<caminho do job.yaml>` abre a aba Submeter com o arquivo."""
+                params = dict(request.query_params) if request is not None else {}
+                if params.get("tab") != "submit":
+                    return gr.update(), gr.Tabs()
+                job = params.get("job")
+                value = gr.update()
+                if job:
+                    path = Path(job)
+                    if not path.is_absolute():
+                        path = Path(submit["workdir"]) / path
+                    value = gr.update(value=str(path.resolve()))
+                return value, gr.Tabs(selected="submit")
+
+            rerun_btn.click(rerun, [run], [submit_tab["job"], tabs])
+            submit_tab["open_run_btn"].click(open_submitted, [submit_tab["sub_key"]], [run, tabs])
+            # O formulário é carregado depois do link direto (que pode trocar o arquivo escolhido).
+            demo.load(open_submit_from_url, None, [submit_tab["job"], tabs]).then(
+                submit_tab["load"], [submit_tab["job"]], submit_tab["load_outputs"]
+            )
 
         # Ao vivo: a lista e o run aberto se atualizam sozinhos enquanto o poller ingere o S3.
         timer = gr.Timer(refresh_seconds)

@@ -854,10 +854,22 @@ def studio(
     job: Annotated[
         str | None, typer.Option("--job", help="Com --check: link direto para este job.")
     ] = None,
+    job_file: Annotated[
+        Path | None,
+        typer.Option("--job-file", help="Com --check: link da aba Submeter já com este job.yaml."),
+    ] = None,
+    workdir: Annotated[
+        Path | None,
+        typer.Option(help="Pasta onde a aba Submeter procura job.yaml (padrão: a pasta atual)."),
+    ] = None,
     profile: Annotated[str | None, typer.Option(help="Profile da AWS CLI")] = None,
     region: Annotated[str | None, typer.Option(help="Região AWS")] = None,
 ) -> None:
-    """Studio local: sincroniza os runs do S3 num MLflow local e abre a UI no navegador."""
+    """Studio local: sincroniza os runs do S3 num MLflow local e abre a UI no navegador.
+
+    A aba Submeter (F5) edita um job.yaml da pasta de trabalho, grava de volta, revisa o plano e
+    submete depois da sua confirmação.
+    """
     import os
 
     from rich.console import Console
@@ -870,11 +882,20 @@ def studio(
     if check:
         from iu_ai_engineer.studio.links import studio_links
 
-        links = studio_links(job, bucket, profile or os.environ.get("AWS_PROFILE"), host, port)
+        links = studio_links(
+            job,
+            bucket,
+            profile or os.environ.get("AWS_PROFILE"),
+            host,
+            port,
+            job_file=str(job_file.resolve()) if job_file else None,
+        )
         if links["running"]:
             human = f"Studio aberto em {links['url']}"
             if job:
                 human += f"\nRun: {links['run_url']}\nMLflow: {links['mlflow_url']}"
+            if job_file:
+                human += f"\nSubmeter: {links['submit_url']}"
         else:
             human = f"O studio não está aberto. Para abrir: {links['start_command']}"
             if not bucket:
@@ -945,7 +966,20 @@ def studio(
         from iu_ai_engineer.studio.app import build_app
         from iu_ai_engineer.studio.server import MLFLOW_PREFIX, build_asgi, serve
 
-        demo = build_app(store, sync, mlflow_path=None if no_mlflow else MLFLOW_PREFIX)
+        submit_cfg = None
+        if sync is not None:
+            submit_cfg = {
+                "workdir": (workdir or Path.cwd()).resolve(),
+                "plan_env": lambda: _plan_env(profile, region),
+                "submit": _studio_submit,
+                "bucket": bucket,
+            }
+        demo = build_app(
+            store,
+            sync,
+            mlflow_path=None if no_mlflow else MLFLOW_PREFIX,
+            submit=submit_cfg,
+        )
         asgi = build_asgi(
             demo,
             store.uri,
@@ -963,6 +997,13 @@ def studio(
         pass
     finally:
         stop.set()
+
+
+def _studio_submit(spec: Any, plan: Any, job_dir: Path, env: Any, **kwargs: Any) -> Any:
+    """Submissão da aba Submeter do studio; os testes trocam por uma falsa."""
+    from iu_ai_engineer.aws.submit import submit_job
+
+    return submit_job(spec, plan, job_dir, env, **kwargs)
 
 
 @contextmanager

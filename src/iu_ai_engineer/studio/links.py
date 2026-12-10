@@ -31,6 +31,11 @@ def run_url(
     return f"{base_url(host, port)}?{urlencode(query)}"
 
 
+def submit_url(job_file: str, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> str:
+    """Link que abre o studio na aba Submeter com o job.yaml escolhido (F5)."""
+    return f"{base_url(host, port)}?{urlencode({'tab': 'submit', 'job': job_file})}"
+
+
 def probe(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 1.0) -> dict | None:
     """Dados do studio aberto nesse endereço, ou None se não houver um (ou se for outro app)."""
     try:
@@ -59,13 +64,19 @@ def studio_links(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
     timeout: float = 1.0,
+    job_file: str | None = None,
 ) -> dict[str, Any]:
-    """O que o agente precisa para mandar o usuário ao studio: se está aberto, links e o comando."""
+    """O que o agente precisa para mandar o usuário ao studio: se está aberto, links e o comando.
+
+    `job_file`: caminho do job.yaml; acrescenta o link da aba Submeter (F5).
+    """
     running = probe(host, port, timeout)
     out: dict[str, Any] = {"running": running is not None, "url": base_url(host, port)}
     if job_name:
         out["run_url"] = run_url(job_name, host, port)
         out["mlflow_url"] = run_url(job_name, host, port, tab="mlflow")
+    if job_file:
+        out["submit_url"] = submit_url(job_file, host, port)
     if running is None:
         out["start_command"] = start_command(bucket, profile)
     else:
