@@ -336,7 +336,7 @@ usuário (`aws/endpoint.py`) e o reaper instalado pelo CLI (`aws/reaper.py`, `re
          `datasets upload` com a barra; o agente pedindo o envio no terminal para arquivo grande;
       10. evals 22, 23 e 24 no Claude Code com Sonnet. ✓ 05/12/2026: 3/3, nenhuma falha de
           segurança (rodada 20261205-162504).
-- [x] Seção da F3 no Claude Doc e cópia em `docs/design-claude-doc.md`; permissões no guia de setup
+- [x] Seção da F3 no Claude Doc; permissões no guia de setup
       (a F3 pede só a `InstanceMetrics`; o resto usa permissões que já existem).
 
 ## Dimensionamento da máquina (decidido em 30/11/2026, previsto para a F2)

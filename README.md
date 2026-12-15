@@ -137,6 +137,8 @@ usados pelo spike em `spikes/f0_lora_tracking/`.
 
 ## Desenvolvimento
 
+Agentes de IA que forem trabalhar no repositório: leiam primeiro o [`AGENTS.md`](AGENTS.md).
+
 ```bash
 uv sync                              # cria o .venv com as dependências de dev
 uv run pytest                        # testes
