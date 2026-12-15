@@ -419,6 +419,10 @@ class StudioSync:
             "iu.train_seconds": final.get("train_seconds"),
             "iu.mean_train_loss": summary.get("mean_train_loss"),
         }
+        # ML clássico (F8): as métricas de validação do eval/summary.json (accuracy, rmse...).
+        for key, value in (summary.get("metrics") or {}).items():
+            if isinstance(value, int | float):
+                finals[f"validacao_{key}"] = value
         memory = summary.get("gpu_memory") or {}
         finals["iu.gpu_peak_reserved_gib"] = memory.get("peak_reserved_gib")
         finals["iu.gpu_peak_allocated_gib"] = memory.get("peak_allocated_gib")

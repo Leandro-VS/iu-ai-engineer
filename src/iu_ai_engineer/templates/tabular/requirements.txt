@@ -1,0 +1,3 @@
+# Instalado dentro do training job. O container nativo já traz pandas, numpy, scikit-learn
+# (e o xgboost, na imagem do XGBoost). Não reinstale esses pacotes.
+pyarrow>=12  # leitura de Parquet

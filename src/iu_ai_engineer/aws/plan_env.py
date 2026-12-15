@@ -45,6 +45,8 @@ class AwsPlanEnvironment:
         )
 
     def model_status(self, spec: JobSpec, bucket: str | None) -> ModelStatus:
+        if spec.base_model is None:  # ML clássico: não há modelo base
+            return ModelStatus(source="none", cache="n/a")
         if spec.model_from_s3:
             return ModelStatus(source="s3", s3_uri=spec.base_model, cache="n/a")
         base: dict[str, Any] = {

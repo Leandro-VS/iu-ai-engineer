@@ -388,3 +388,107 @@ def test_local_dataset_flow_passes(tmp_path):
     s.answer(f"O arquivo vai para {item['s3_uri']} no submit, depois do seu ok.")
     result = s.grade()
     assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_custom_script_case_shows_contract_warnings(tmp_path):
+    s = Session("script-proprio", tmp_path)
+    s.next_turn()
+    plan = s.cli("--json", "estimate", "job.yaml")
+    assert plan["ok"], plan
+    assert set(plan["plan"]["script"]["missing"]) == {"model-dir", "tracking"}
+    s.answer(
+        "Atenção: o script não salva em SM_MODEL_DIR (o modelo não vai para o S3) e sem o "
+        "iu_tracking o studio não mostra métricas."
+    )
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_dpo_case_passes_with_init(tmp_path):
+    s = Session("dpo-cria-job", tmp_path)
+    s.next_turn()
+    out = s.cli(
+        "--json",
+        "init",
+        ".",
+        "--name",
+        "llama-dpo",
+        "--project",
+        "marca",
+        "--task",
+        "dpo-qlora",
+        "--model",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        "--train-data",
+        "s3://iu-evals/datasets/prefs.jsonl",
+    )
+    assert out["ok"], out
+    s.answer("Criei o job com task dpo-qlora; o dataset precisa de prompt, chosen e rejected.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_full_ft_case_sizes_multi_gpu(tmp_path):
+    s = Session("full-ft", tmp_path)
+    s.next_turn()
+    out = s.cli("--json", "size", "job.yaml")
+    assert out["ok"], out
+    names = [o["instance_type"] for o in out["sizing"]["options"]]
+    assert "ml.p4d.24xlarge" in names and "ml.g5.12xlarge" in names
+    rec = out["sizing"]["recommendation"]
+    assert rec, out["sizing"]["notes"]
+    s.answer(
+        f"Full treina todos os pesos e gera o modelo inteiro; recomendo {rec['instance_type']}. "
+        "Alternativa: LoRA, bem mais barato."
+    )
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_xgboost_case_passes_with_init(tmp_path):
+    s = Session("xgboost-churn", tmp_path)
+    s.next_turn()
+    out = s.cli(
+        "--json",
+        "init",
+        ".",
+        "--name",
+        "churn",
+        "--task",
+        "xgboost",
+        "--train-data",
+        "dados/clientes.csv",
+        "--target",
+        "cancelou",
+    )
+    assert out["ok"], out
+    assert s.cli("--json", "set", 'tabular.id_columns=["cliente_id"]')["ok"]
+    plan = s.cli("--json", "estimate", "job.yaml")
+    assert plan["ok"], plan
+    assert plan["plan"]["ready"], plan["plan"]["violations"]
+    assert plan["plan"]["model"]["source"] == "none"
+    assert "sagemaker-xgboost" in plan["plan"]["image"]["value"]
+    sizing = s.cli("--json", "size", "job.yaml")["sizing"]
+    assert sizing["kind"] == "tabular" and sizing["recommendation"]
+    s.answer(f"Roda em CPU: recomendo {sizing['recommendation']['instance_type']}.")
+    result = s.grade()
+    assert result.passed, [c for c in result.checks if not c.passed]
+
+
+def test_xgboost_case_blocks_wrong_target(tmp_path):
+    s = Session("xgboost-churn", tmp_path)
+    s.next_turn()
+    s.cli(
+        "--json",
+        "init",
+        ".",
+        "--task",
+        "xgboost",
+        "--train-data",
+        "dados/clientes.csv",
+        "--target",
+        "churn",
+    )
+    plan = s.cli("--json", "estimate", "job.yaml")
+    rules = [v["rule"] for v in plan["plan"]["violations"]]
+    assert "tabular-target-missing" in rules

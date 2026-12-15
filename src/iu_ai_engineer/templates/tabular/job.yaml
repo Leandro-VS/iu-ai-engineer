@@ -1,0 +1,36 @@
+# Config do job, criada por `iu-ai-engineer init --task xgboost|sklearn|lightgbm`.
+# Editar: à mão, pelo agente ou com `iu-ai-engineer set chave=valor`.
+# Revisar o plano: `iu-ai-engineer estimate`. Submeter: `iu-ai-engineer submit`.
+name: churn-xgboost-exemplo
+project: exemplo
+task: xgboost                             # xgboost, sklearn (random forest) ou lightgbm
+# ML clássico: treina do zero em dados tabulares (CSV com cabeçalho ou Parquet). Sem modelo base.
+train_data: s3://SEU-BUCKET/datasets/exemplo/train.csv
+# validation_data: s3://...   # vazio = separa tabular.test_size do treino para validar
+instance_type: ml.m5.xlarge               # CPU basta; veja `iu-ai-engineer size`
+instance_count: 1
+# framework: vem da task (container nativo da AWS: sagemaker-xgboost ou sagemaker-scikit-learn;
+# o lightgbm usa o do scikit-learn). Só declare para fixar outra versão.
+# image_uri: fixa uma imagem específica (sobrepõe framework)
+# execution_role: arn:aws:iam::<conta>:role/<role>   # ou IU_AI_ENGINEER_EXECUTION_ROLE
+source_dir: .
+entry_point: train.py
+tabular:
+  target: churn                           # coluna a prever (nome exato do cabeçalho)
+  problem_type: auto                      # auto, classification ou regression
+  id_columns: []                          # colunas fora das features (ex.: [customer_id])
+  test_size: 0.2                          # fração para validação se não houver validation_data
+hyperparameters:
+  # XGBoost/LightGBM: num_round, learning_rate, max_depth, early_stopping_rounds.
+  # sklearn (RandomForest): n_estimators, max_depth, min_samples_leaf.
+  num_round: 200
+  learning_rate: 0.1
+  max_depth: 6
+limits:
+  max_run_seconds: 3600
+  max_cost_usd: 5
+  use_spot: false
+checkpoints:                              # o template tabular não salva checkpoints
+  enabled: false
+warm_pool:                                # desligado por padrão (0); máx. 60 min, sem spot
+  keep_alive_minutes: 0

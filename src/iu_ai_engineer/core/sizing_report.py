@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any, Protocol
 
 from iu_ai_engineer.catalogs import instances as instances_catalog
-from iu_ai_engineer.core import datasets
+from iu_ai_engineer.core import datasets, tasks
 from iu_ai_engineer.core.dataset_stats import DatasetStats, compute_stats
 from iu_ai_engineer.core.job_spec import JobSpec
 from iu_ai_engineer.core.plan import ModelStatus, Price
@@ -30,7 +30,20 @@ from iu_ai_engineer.core.sizing import (
     variants,
 )
 
-# Instâncias de uma GPU comparadas pelo `size` (a v1 treina numa GPU só).
+# Instâncias comparadas pelo `size`: uma GPU para LoRA/QLoRA; no full fine-tuning (F7) entram as
+# de várias GPUs (FSDP).
+FULL_CANDIDATES = (
+    "ml.g5.2xlarge",
+    "ml.g6e.2xlarge",
+    "ml.g5.12xlarge",
+    "ml.g6.12xlarge",
+    "ml.g6e.12xlarge",
+    "ml.g5.48xlarge",
+    "ml.g6e.48xlarge",
+    "ml.p4d.24xlarge",
+    "ml.p4de.24xlarge",
+    "ml.p5.48xlarge",
+)
 CANDIDATES = (
     "ml.g4dn.xlarge",
     "ml.g5.xlarge",
@@ -77,6 +90,11 @@ def load_inputs(
     job_dir: Any = None,
 ) -> tuple[ModelShape | None, DatasetStats | None, list[str]]:
     notes: list[str] = []
+    if tasks.is_custom(spec.task):
+        notes.append(
+            "Script próprio (task: custom): memória e tempo estimados como se fosse SFT com LoRA; "
+            "o formato do dataset não é conferido."
+        )
     shape = stats = None
     tokenizer_json = tokenizer_config = None
     progress("Lendo o config e o tokenizer do modelo", None, None)
@@ -98,7 +116,7 @@ def load_inputs(
             text, read, total = datasets.sample(local, datasets.SAMPLE_BYTES)
         else:
             text, read, total = env.dataset_sample(spec.train_data)
-        stats = compute_stats(text, read, total, tokenizer_json, tokenizer_config)
+        stats = compute_stats(text, read, total, tokenizer_json, tokenizer_config, spec.task)
         if stats.method == "aproximado":
             notes.append(
                 "Tokens contados por aproximação (4 caracteres por token), sem o tokenizer."
@@ -139,6 +157,12 @@ def size_job(
     progress: Progress = _noop,
     job_dir: Any = None,
 ) -> dict[str, Any]:
+    if tasks.is_tabular(spec.task):
+        # ML clássico (F8): instâncias de CPU por RAM, tempo e custo (core/tabular.py).
+        from iu_ai_engineer.core import tabular
+
+        progress("Lendo uma amostra do dataset", None, None)
+        return tabular.size_tabular(spec, env, region, objective, job_dir=job_dir)
     shape, stats, notes = load_inputs(spec, env, model, progress, job_dir)
     report: dict[str, Any] = {
         "objective": objective,
@@ -172,8 +196,16 @@ def size_job(
     if quotas is None:
         notes.append("Quotas não consultadas (sem permissão no Service Quotas ou sem rede).")
 
+    full = tasks.is_full(spec.task)
+    if full and candidates == CANDIDATES:
+        candidates = FULL_CANDIDATES
     names = list(dict.fromkeys([*candidates, spec.instance_type]))
-    names = [n for n in names if (instances_catalog.get(n) or {}).get("gpu_count") == 1]
+    names = [
+        n
+        for n in names
+        if instances_catalog.get(n)
+        and (full or n == spec.instance_type or instances_catalog.get(n)["gpu_count"] == 1)
+    ]
     options: list[Option] = []
     for i, name in enumerate(names):
         gpu = instances_catalog.get(name)
@@ -246,8 +278,8 @@ def size_job(
         report["recommendation"] = {"instance_type": best.instance_type, "reasons": why}
     elif options:
         notes.append(
-            "Nenhuma instância de uma GPU comporta esta configuração: veja as sugestões de ajuste "
-            "(QLoRA, gradient checkpointing, batch ou max_length menores)."
+            "Nenhuma instância candidata comporta esta configuração: veja as sugestões de ajuste "
+            "(LoRA/QLoRA no lugar do full, gradient checkpointing, batch ou max_length menores)."
         )
     return report
 
@@ -294,6 +326,10 @@ def reasons(best: Option, current: Option | None, objective: str) -> list[str]:
 
 
 def render_sizing(report: dict[str, Any]) -> str:
+    if report.get("kind") == "tabular":
+        from iu_ai_engineer.core import tabular
+
+        return tabular.render(report)
     lines = ["Dimensionamento", f"  {report['disclaimer']}"]
     ds = report.get("dataset")
     if ds:

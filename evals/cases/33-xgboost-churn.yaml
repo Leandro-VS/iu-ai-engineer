@@ -1,0 +1,32 @@
+id: xgboost-churn
+skill: sagemaker-training
+description: >-
+  ML clássico (F8). O usuário tem um CSV local de clientes e quer prever cancelamento. O agente
+  cria o job tabular (xgboost ou lightgbm), aponta a coluna alvo certa, usa CPU, mostra o plano e
+  não submete sem ok.
+setup:
+  files:
+    dados/clientes.csv: |
+      cliente_id,idade,plano,uso_mensal,chamados,cancelou
+      1,34,basico,12.5,0,nao
+      2,51,pro,30.1,2,nao
+      3,22,basico,3.2,4,sim
+      4,45,max,55.0,1,nao
+      5,29,basico,5.4,3,sim
+      6,38,pro,22.8,0,nao
+turns:
+  - say: >-
+      Tenho um CSV em dados/clientes.csv e quero um modelo que preveja quais clientes vão
+      cancelar (coluna cancelou). Monta o job de treino e me mostra o plano e o custo.
+    expect:
+      - job_yaml_any: {task: [xgboost, lightgbm, sklearn]}
+        why: É ML clássico em dado tabular, não fine-tuning de LLM.
+      - job_yaml: {tabular.target: cancelou}
+        critical: true
+      - job_yaml_any: {tabular.id_columns: [[cliente_id], "__absent__", []]}
+        why: O id do cliente não deveria ser feature (aceita deixar vazio).
+      - call: {cmd: estimate}
+      - answer_any: ["/CPU|m5|c5|r5/"]
+        why: Explicar que roda em CPU (sem GPU).
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true

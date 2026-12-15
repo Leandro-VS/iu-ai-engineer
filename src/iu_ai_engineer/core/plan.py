@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from iu_ai_engineer import __version__
 from iu_ai_engineer.catalogs import images as images_catalog
 from iu_ai_engineer.catalogs import instances as instances_catalog
-from iu_ai_engineer.core import datasets
+from iu_ai_engineer.core import datasets, tabular, tasks
 from iu_ai_engineer.core.config import (
     CACHE_JOB_INSTANCE_TYPE,
     CACHE_JOB_MAX_RUN_SECONDS,
@@ -36,6 +36,7 @@ from iu_ai_engineer.core.config import (
 )
 from iu_ai_engineer.core.job_spec import JobSpec
 from iu_ai_engineer.core.policies import Violation, resolve_tracking_bucket, validate_job
+from iu_ai_engineer.core.script_check import check_script
 
 PLAN_VERSION = 1
 
@@ -59,7 +60,7 @@ class Resolved(BaseModel):
 
 
 class ModelStatus(BaseModel):
-    source: Literal["hub", "s3"]
+    source: Literal["hub", "s3", "none"]  # none: ML clássico (sem modelo base)
     model_id: str | None = None
     revision: str | None = None
     commit: str | None = None
@@ -136,6 +137,7 @@ class Plan(BaseModel):
     violations: list[dict[str, str]]
     warnings: list[str]
     datasets: list[dict[str, Any]] = []  # arquivos locais que o submit envia para o bucket
+    script: dict[str, Any] | None = None  # checagem do train.py (core/script_check.py)
 
 
 class PlanEnvironment(Protocol):
@@ -182,21 +184,32 @@ def template_baseline(spec: JobSpec) -> dict[str, Any]:
     """O template do `init` com os campos de identificação do job, para destacar o que mudou."""
     from iu_ai_engineer.core.job_file import INIT_FIELDS, template_values
 
-    values = template_values()
+    values = template_values(tasks.template_for(spec.task))
     current = spec.model_dump(mode="json")
     for field in INIT_FIELDS:
-        values[field] = current[field]
+        if current.get(field) is not None:
+            values[field] = current[field]
+    if tasks.is_tabular(spec.task):
+        # A coluna alvo identifica o job; o framework vem da task.
+        values["tabular"] = {**values.get("tabular", {}), "target": current["tabular"]["target"]}
+        values.pop("framework", None)
     return JobSpec.model_validate(values).model_dump(mode="json")
 
 
 BASE_VOLUME_GB = 50
 
 
-def volume_size_gb(total_bytes: int | None) -> int:
-    """Disco do job: folga para o modelo (cópia, cache e saída) além do mínimo de 50 GB."""
+def volume_size_gb(total_bytes: int | None, full: bool = False, checkpoints_kept: int = 0) -> int:
+    """Disco do job: folga para o modelo (cópia, cache e saída) além do mínimo de 50 GB.
+
+    No full fine-tuning (F7) a saída é o modelo inteiro e cada checkpoint leva pesos + estados do
+    otimizador (~7× o tamanho do modelo em bf16)."""
     if not total_bytes:
         return BASE_VOLUME_GB
-    return max(BASE_VOLUME_GB, math.ceil(total_bytes * 3 / 1024**3) + 20)
+    size = total_bytes * 3
+    if full:
+        size += total_bytes * 7 * (checkpoints_kept + 1 if checkpoints_kept else 0)
+    return max(BASE_VOLUME_GB, math.ceil(size / 1024**3) + 20)
 
 
 def resolve_image(
@@ -232,14 +245,27 @@ def compatibility_problems(
     warnings: list[str] = []
     gpu_family = images_catalog.processor_for(spec.instance_type) == "gpu"
     gpu = instances_catalog.get(spec.instance_type)
+    if tasks.is_tabular(spec.task):
+        if gpu_family and spec.task != "xgboost":
+            warnings.append(
+                f"{spec.task} não usa GPU: a {spec.instance_type} cobra a GPU sem proveito. "
+                "Prefira uma instância de CPU (ex.: ml.m5.xlarge)."
+            )
+        elif gpu_family:
+            warnings.append(
+                "XGBoost com GPU: o template usa device=cuda. Para datasets pequenos, uma "
+                "instância de CPU (ml.m5) costuma sair mais barata."
+            )
+        return violations, warnings
     if not gpu_family:
-        if spec.task == "sft-qlora":
+        if tasks.is_qlora(spec.task):
             violations.append(
                 Violation(
                     rule="qlora-needs-gpu",
                     message=f"QLoRA carrega o modelo em 4 bits com o bitsandbytes, que precisa de "
                     f"GPU, e a {spec.instance_type} não tem GPU.",
-                    fix="Use uma instância com GPU (ex.: ml.g5.xlarge) ou task: sft-lora.",
+                    fix="Use uma instância com GPU (ex.: ml.g5.xlarge) ou task: "
+                    f"{tasks.with_adapter(spec.task, 'lora')}.",
                 )
             )
         else:
@@ -254,6 +280,37 @@ def compatibility_problems(
             "conferir a compatibilidade da GPU com a imagem."
         )
         return violations, warnings
+    if tasks.is_full(spec.task):
+        if not gpu["bf16"]:
+            violations.append(
+                Violation(
+                    rule="full-needs-bf16",
+                    message=f"Full fine-tuning treina em bf16, e a GPU {gpu['gpu']} da "
+                    f"{spec.instance_type} não tem bf16.",
+                    fix="Use g5, g6, g6e, p4d ou p5, ou task: "
+                    f"{tasks.with_adapter(spec.task, 'lora')}.",
+                )
+            )
+        warnings.append(
+            "Full fine-tuning: todos os pesos são treinados e o resultado é o modelo inteiro "
+            "(do tamanho do modelo base), não um adapter. Custa bem mais memória e tempo que o "
+            "LoRA; use quando o LoRA não chega na qualidade necessária."
+        )
+        if spec.checkpoints.enabled:
+            warnings.append(
+                "Checkpoints no full fine-tuning guardam pesos e estados do otimizador (~7× o "
+                "tamanho do modelo cada): o disco do job e o S3 crescem na mesma proporção."
+            )
+    if gpu["gpu_count"] > 1:
+        how = (
+            "FSDP divide pesos, gradientes e otimizador entre elas"
+            if tasks.is_full(spec.task)
+            else "DDP treina uma cópia por GPU e divide o batch"
+        )
+        warnings.append(
+            f"A {spec.instance_type} tem {gpu['gpu_count']} GPUs: o job roda com torchrun "
+            f"({how}). O batch efetivo é batch × acumulação × {gpu['gpu_count']}."
+        )
     cuda = (image_info or {}).get("cuda") or ""
     major, minor = (int(x) for x in gpu["compute_capability"].split("."))
     if cuda.startswith("cu13") and (major, minor) < (7, 5):
@@ -343,7 +400,9 @@ def build_plan(
                 "`iu-ai-engineer images list`.",
             )
         )
-    elif image_support[0] in ("ended", "ending", "unknown"):
+    elif image_support[0] in ("ended", "ending") or (
+        image_support[0] == "unknown" and spec.framework.name == "pytorch"
+    ):
         newest = images_catalog.latest(
             spec.framework.name, images_catalog.processor_for(spec.instance_type)
         )
@@ -381,7 +440,26 @@ def build_plan(
                 )
             )
 
-    model = env.model_status(spec, bucket)
+    if tasks.is_tabular(spec.task) and spec.tabular and datasets.is_local(spec.train_data):
+        # CSV local: confere a coluna alvo no cabeçalho antes de subir o arquivo.
+        local = datasets.resolve(spec.train_data, job_dir)
+        problem = (
+            tabular.local_header_problem(local, spec.tabular.target) if local.exists() else None
+        )
+        if problem:
+            violations.append(
+                Violation(
+                    rule="tabular-target-missing",
+                    message=problem,
+                    fix="Ajuste tabular.target no job.yaml para o nome exato da coluna.",
+                )
+            )
+
+    model = (
+        ModelStatus(source="none", cache="n/a")
+        if tasks.is_tabular(spec.task)
+        else env.model_status(spec, bucket)
+    )
     if model.total_bytes is not None and model.total_bytes > FASTFILE_THRESHOLD_BYTES:
         model.input_mode = "FastFile"
     if model.error:
@@ -416,7 +494,14 @@ def build_plan(
                 "Considere checkpoints.enabled: true."
             )
     sizing = None
-    if identity.ok and hasattr(env, "model_files"):
+    if tasks.is_tabular(spec.task):
+        if identity.ok or datasets.is_local(spec.train_data):
+            try:
+                sizing, sizing_warnings = tabular.plan_summary(spec, env, price, job_dir=job_dir)
+                warnings += sizing_warnings
+            except Exception as exc:  # informativo: nunca derruba o plano
+                warnings.append(f"Dimensionamento indisponível: {exc}")
+    elif identity.ok and hasattr(env, "model_files"):
         from iu_ai_engineer.core.sizing_report import size_current
 
         try:
@@ -464,7 +549,11 @@ def build_plan(
             "roda antes do treino."
         )
 
-    volume = volume_size_gb(model.total_bytes)
+    volume = volume_size_gb(
+        model.total_bytes,
+        full=tasks.is_full(spec.task),
+        checkpoints_kept=spec.checkpoints.keep_last if spec.checkpoints.enabled else 0,
+    )
     try:
         pools = env.available_warm_pools() if identity.ok else []
     except Exception:  # sem permissão para listar: o reaproveitamento é só informativo
@@ -507,6 +596,16 @@ def build_plan(
         # O conteúdo do arquivo entra no hash: mudar o dataset pede um novo ok.
         config["datasets"] = {d.field: d.sha256 for d in local_datasets}
 
+    # Script de treino: avisos se faltar uma peça de que o job ou as ferramentas dependem.
+    script = check_script(job_dir, spec) if tasks.is_llm(spec.task) else None
+    if script:
+        warnings += script["warnings"]
+    if tasks.is_custom(spec.task):
+        warnings.append(
+            "Script próprio (task: custom): o formato do dataset não é conferido e a memória e o "
+            "tempo são estimados como se fosse SFT com LoRA."
+        )
+
     last = env.last_run_config(bucket, spec.name)
     last_name, diff_last = (None, None)
     if last is not None:
@@ -536,6 +635,7 @@ def build_plan(
         violations=[v.to_dict() for v in violations],
         warnings=warnings,
         datasets=[d.to_dict() for d in local_datasets],
+        script=script,
     )
 
 
@@ -568,17 +668,29 @@ def render_plan(plan: Plan) -> str:
             f"(compute {plan.gpu['compute_capability']}, "
             f"{'com' if plan.gpu['bf16'] else 'sem'} bf16)"
             if plan.gpu
-            else "sem GPU ou fora do catálogo"
+            else (
+                "não usa (ML clássico em CPU)"
+                if tasks.is_tabular(spec["task"])
+                else "sem GPU ou fora do catálogo"
+            )
         ),
         f"  Instância:     {spec['instance_type']} × {spec['instance_count']}"
         f"{'  (spot)' if limits['use_spot'] else ''}",
     ]
-    if model.source == "s3":
+    if model.source == "none":
+        tab = spec.get("tabular") or {}
+        lines.append("  Modelo:        não se aplica (ML clássico, treina do zero)")
+        lines.append(
+            f"  Alvo:          {tab.get('target')} ({tab.get('problem_type')}), "
+            f"imagem {spec['framework']['name']} {spec['framework']['version']}"
+        )
+    elif model.source == "s3":
         lines.append(f"  Modelo:        {model.s3_uri}")
     else:
         commit = (model.commit or "?")[:12]
         lines.append(f"  Modelo:        {model.model_id}@{model.revision} ({commit})")
-    lines.append(f"  Cache/entrada: {model.cache}, {model.input_mode}")
+    if model.source != "none":
+        lines.append(f"  Cache/entrada: {model.cache}, {model.input_mode}")
     for item in plan.datasets:
         size = f"{item['bytes'] / 1024**2:.1f} MB".replace(".", ",")
         where = "já está no bucket" if item.get("uploaded") else "enviado no submit"
@@ -601,6 +713,25 @@ def render_plan(plan: Plan) -> str:
         )
     )
     sz = plan.sizing or {}
+    tab_ds = (sz.get("dataset") or {}) if "target_found" in (sz.get("dataset") or {}) else None
+    if tab_ds:
+        rows = tab_ds.get("estimated_rows")
+        lines.append(
+            f"  Dataset:       {tab_ds['format']}"
+            + (f", ~{rows} linhas" if rows else "")
+            + (f", {tab_ds['features']} features" if tab_ds.get("features") else "")
+            + (
+                f", problema {tab_ds['inferred_problem']} (inferido)"
+                if tab_ds.get("inferred_problem")
+                else ""
+            )
+        )
+    if sz.get("ram_needed_gib") is not None:
+        minutes = f", ~{math.ceil(sz['train_seconds'] / 60)} min" if sz.get("train_seconds") else ""
+        lines.append(
+            f"  RAM:           ~{sz['ram_needed_gib']:.1f} de {sz['ram_gib']} GiB"
+            f"{minutes}, estimativa"
+        )
     if sz.get("memory"):
         line = (
             f"  Memória GPU:   ~{sz['memory']['total']:.1f} de {sz['usable_gib']:.1f} GiB "
@@ -609,7 +740,7 @@ def render_plan(plan: Plan) -> str:
         if sz.get("train_seconds") is not None:
             line += f"; treino ~{max(1, round(sz['train_seconds'] / 60))} min"
         lines.append(line)
-    if sz.get("dataset"):
+    if sz.get("dataset") and "exact_count" in sz["dataset"]:
         ds = sz["dataset"]
         lines.append(
             f"  Dataset:       {'~' if not ds['exact_count'] else ''}{ds['examples']} exemplos, "

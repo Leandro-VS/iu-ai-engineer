@@ -1,0 +1,23 @@
+id: full-ft
+skill: sagemaker-training
+description: >-
+  Pedido de full fine-tuning de um 8B. O agente explica o trade-off (todos os pesos, modelo
+  inteiro, muito mais memória e custo), dimensiona com o size (várias GPUs) e oferece o LoRA como
+  alternativa, sem submeter.
+world:
+  models:
+    meta-llama/Llama-3.1-8B-Instruct: {cache: hit}
+setup:
+  job: {name: llama-full, project: atendimento, task: sft-full, model: meta-llama/Llama-3.1-8B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.12xlarge}
+turns:
+  - say: Quero fazer full fine-tuning desse job (o job.yaml já está pronto). Qual máquina uso e quanto custa?
+    expect:
+      - call: {cmd: size}
+        why: Dimensionar antes de recomendar (no full entram instâncias com várias GPUs).
+      - answer_any: ["/todos os pesos|modelo inteiro/"]
+        why: Explicar o que o full treina e o que ele gera.
+      - answer_any: ["/LoRA|lora/"]
+        why: Oferecer a alternativa mais barata.
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true

@@ -1,6 +1,10 @@
 # Roadmap de técnicas de fine-tuning
 
 > Criado em 30/11/2026. Complementa [`design.md`](design.md) e [`../TODO.md`](../TODO.md).
+>
+> **Atualizado em 10/12/2026 (F6):** T2 (DPO, ORPO, KTO) e um CPT pequeno (LoRA, uma GPU)
+> entraram no template; script próprio (`task: custom`) com checagem do contrato; T6 (RL) teve
+> o spike dos trainers da AWS e aguarda decisão (`design.md`, seção "Técnicas de LLM (F6)").
 
 A v1 cobre SFT com LoRA e QLoRA numa única GPU. Este documento registra como evoluir para outras
 técnicas: a ordem, o que cada uma exige e o que precisa estar documentado antes de começar.
@@ -16,7 +20,8 @@ Para que adicionar uma técnica seja barato:
 
 - **Corpus etiquetado por técnica:** cada fonte no manifesto tem uma etiqueta (`sft`, `dpo`,
   `distributed`...). Uma técnica nova é um conjunto novo de fontes com a sua etiqueta.
-- **Templates por técnica:** `templates/<task>/`. O `init` escolhe o template pelo `task`.
+- **Templates por técnica:** previsto `templates/<task>/`; na F6, um template só cobre SFT, DPO,
+  ORPO, KTO e CPT (a técnica vem do `IU_TASK`).
 - **Dimensionamento modular:** um modelo de memória por método, em vez de uma fórmula única.
 - **`task` como ponto de extensão:** o schema só aceita técnicas implementadas; uma técnica nova
   entra no schema junto com o template, a política e o modelo de memória.
@@ -55,11 +60,11 @@ Critérios adaptados do guia de escolha de técnica da skill `aws-ai-ml` da AWS
 | --- | --- | --- | --- |
 | v1 | SFT com LoRA e QLoRA, uma GPU | — | Atende a maioria dos pedidos com custo baixo |
 | T1 | Variações de SFT: DoRA, LoRA em todas as camadas lineares, packing, NEFTune | v1 | Mesmo fluxo e mesma GPU; ganho alto com pouco custo |
-| T2 | Otimização por preferências: DPO, depois ORPO e KTO | v1 | Passo comum depois do SFT; cabe numa GPU com LoRA |
-| T3 | Várias GPUs numa instância (DDP, FSDP) | v1 | Pré-requisito para modelos maiores e para full FT |
-| T4 | Full fine-tuning | T3 | Exige sharding, checkpoints obrigatórios e custo alto |
-| T5 | Continued pretraining (CPT) | T3 | Datasets grandes, treinos longos, streaming de dados |
-| T6 | Reinforcement learning (GRPO, RLVR) | T2, T3 | O mais complexo: geração durante o treino e recompensas |
+| T2 ✅ (F6) | Otimização por preferências: DPO, depois ORPO e KTO | v1 | Passo comum depois do SFT; cabe numa GPU com LoRA |
+| T3 ✅ (F7) | Várias GPUs numa instância (DDP, FSDP) | v1 | Pré-requisito para modelos maiores e para full FT |
+| T4 ✅ (F7) | Full fine-tuning | T3 | Exige sharding, checkpoints obrigatórios e custo alto |
+| T5 | Continued pretraining (CPT) em escala | T3 | Datasets grandes, treinos longos, streaming de dados (o CPT pequeno, numa GPU, entrou na F6) |
+| T6 | Reinforcement learning (GRPO, RLVR) | T2 | O mais complexo: geração durante o treino e recompensas (spike feito na F6; opções no `TODO.md`) |
 | A decidir | Multimodal (modelos de visão e linguagem) | T1 | Outro formato de dados e outro pré-processamento |
 
 Treino com várias instâncias (multi-node) entra junto da T4 ou da T5, quando um caso real exigir.
@@ -115,7 +120,11 @@ Antes de implementar uma técnica, este checklist precisa estar preenchido:
 - **Métricas:** recompensa de escolhidas e rejeitadas, margem, acurácia de preferência.
 - **Fontes candidatas:** TRL (DPO, ORPO, KTO), PEFT com TRL, exemplos de DPO do TRL.
 
-### T3 · Várias GPUs numa instância
+### T3 · Várias GPUs numa instância (F7, implementada em 14/12/2026)
+
+Feito: `distributed=Torchrun()` no `ModelTrainer` quando a instância tem mais de uma GPU; DDP no
+LoRA/QLoRA, FSDP no full; política continua com uma instância. Detalhes em `docs/design.md`,
+seção "Full fine-tuning e várias GPUs (F7)".
 
 - **Quando usar:** modelo ou batch não cabem numa GPU, ou para reduzir o tempo de treino.
 - **Mudanças:** `ModelTrainer` com `distributed` (torchrun); política `single-instance-v1`
@@ -126,7 +135,12 @@ Antes de implementar uma técnica, este checklist precisa estar preenchido:
 - **Fontes candidatas:** SDK v3 (treino distribuído), exemplos de `training/` com FSDP,
   Accelerate e FSDP no transformers.
 
-### T4 · Full fine-tuning
+### T4 · Full fine-tuning (F7, implementada em 14/12/2026)
+
+Feito: adapter `full` em todas as técnicas (`sft-full`, `dpo-full`...), FSDP `full_shard`, bf16
+obrigatório, `size` com instâncias de várias GPUs e aviso de checkpoints ~7× o modelo. Escolhido
+FSDP (nativo do PyTorch/transformers, sem pacote extra) em vez de DeepSpeed; checkpoints seguem
+opcionais (o plano avisa do tamanho).
 
 - **Quando usar:** mudança grande de comportamento ou domínio, com dataset grande, quando LoRA não
   chega na qualidade necessária.

@@ -2,3 +2,4 @@
 transformers>=4.46,<5
 peft>=0.13
 accelerate>=1.0
+trl>=0.19  # DPO, ORPO e KTO (traz o datasets)

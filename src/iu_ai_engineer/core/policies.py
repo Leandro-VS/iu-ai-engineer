@@ -39,8 +39,10 @@ def validate_job(spec: JobSpec, *, cli_bucket: str | None = None) -> list[Violat
         violations.append(
             Violation(
                 rule="single-instance-v1",
-                message="A v1 suporta só treino em uma instância.",
-                fix="Use instance_count: 1. Multi-GPU/FSDP entra depois da v1.",
+                message="O treino roda em uma instância (várias GPUs na mesma instância são "
+                "suportadas; várias instâncias ainda não).",
+                fix="Use instance_count: 1 e, se precisar de mais GPUs, uma instância maior "
+                "(ex.: ml.g5.12xlarge com 4 GPUs).",
             )
         )
 

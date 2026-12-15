@@ -35,6 +35,11 @@ DEFAULT_FRAMEWORK = "pytorch"
 DEFAULT_FRAMEWORK_VERSION = "2.10.0"  # com patches da AWS até 2027-01-21
 DEFAULT_PY_VERSION = "py313"
 
+# ML clássico (F8): containers nativos da AWS. O LightGBM roda no container do scikit-learn
+# (instalado pelo requirements). TODO(validar): confirmar pandas/pyarrow em cada versão.
+XGBOOST_VERSION = "3.0-5"
+SKLEARN_VERSION = "1.4-2"
+
 # TODO(adiado): nome do bucket default de tracking. Por enquanto o usuário
 # informa o bucket com --bucket, no job.yaml ou em IU_AI_ENGINEER_TRACKING_BUCKET.
 DEFAULT_TRACKING_BUCKET: str | None = None

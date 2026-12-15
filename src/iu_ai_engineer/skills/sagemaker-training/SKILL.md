@@ -1,6 +1,6 @@
 ---
 name: sagemaker-training
-description: Use para treino e fine-tuning de LLM (SFT com LoRA ou QLoRA) no SageMaker com o iu-ai-engineer - criar ou editar o job.yaml, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job (no chat ou no navegador, pelo studio e pelos gráficos do MLflow), pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool.
+description: Use para treino e fine-tuning de LLM no SageMaker com o iu-ai-engineer (SFT, DPO, ORPO, KTO ou pré-treino continuado, com LoRA, QLoRA ou full fine-tuning, ou o script de treino do próprio usuário) e para ML clássico em dados tabulares (XGBoost, scikit-learn, LightGBM) - escolher a técnica, criar ou editar o job.yaml e o train.py, ver o plano e o custo, escolher ou dimensionar a máquina (qual instância ou GPU, a mais barata que serve, se cabe na memória), submeter, acompanhar status, progresso, métricas e custo de um job (no chat ou no navegador, pelo studio e pelos gráficos do MLflow), pré-carregar um modelo no cache central de modelos (S3), checkpoints e warm pool.
 ---
 
 # Criar e submeter um fine-tuning no SageMaker
@@ -74,22 +74,28 @@ indexada em vez de responder de memória. Nunca use APIs da v2 do SDK (`Estimato
   `estimate`. Para "qual máquina usar" ou "qual a mais barata que serve", rode o `size`.
 - "Cache central" de modelos é o prefixo `models/` no S3 do iu-ai-engineer (`models cache` e
   `models list`), não o cache local do Hugging Face. Não baixe modelos no laptop.
-- Pedidos fora do escopo da v1 (DPO, full fine-tuning, multi-GPU) recebem "ainda não suportado".
-- Se o usuário perguntar qual técnica usar (SFT, DPO, RLVR, RLAIF) ou pedir uma não suportada,
-  consulte `iu-ai-engineer --json docs search "<objetivo do usuário> technique" --tag techniques`
-  e explique a recomendação com os critérios do trecho (tipo de resposta esperada e dados
-  disponíveis), citando a fonte. Deixe claro o que a v1 suporta hoje (SFT com LoRA ou QLoRA) e,
-  quando fizer sentido, como chegar lá com SFT (ex.: montar respostas de referência no tom certo).
+- Ainda não suportado: RLVR/RLAIF/GRPO (em avaliação) e treino com várias instâncias. Responda
+  "ainda não suportado", explique o que existe e, quando fizer sentido, o caminho com o que há
+  (ex.: DPO no lugar de RL com recompensa). Várias GPUs numa instância e full fine-tuning são
+  suportados; ML clássico (XGBoost, scikit-learn, LightGBM) também (seção "ML clássico").
+- Se o usuário perguntar qual técnica usar ou pedir uma não suportada, consulte
+  `iu-ai-engineer --json docs search "<objetivo do usuário> technique" --tag techniques` e
+  explique a recomendação com os critérios do trecho (tipo de resposta esperada e dados
+  disponíveis), citando a fonte, junto da seção "Técnica" abaixo.
 
 ## Árvore de decisão
 
-1. **Tarefa:** SFT com LoRA (`sft-lora`) ou QLoRA (`sft-qlora`). Recomende QLoRA quando o
-   modelo em 16 bits não cabe na GPU escolhida ou para usar uma instância menor; explique o
-   trade-off: cerca de 1/4 da memória dos pesos, treino um pouco mais lento e uma pequena perda
-   de qualidade em relação ao LoRA. No QLoRA o template aplica o adapter em todas as camadas
-   lineares (`lora_target_modules` vazio) e o submit instala o bitsandbytes pelo
+1. **Tarefa** (`task: <técnica>-<adapter>`): a técnica vem do objetivo e dos dados (seção
+   "Técnica" abaixo); o adapter, da memória e do objetivo. `full` (full fine-tuning) treina todos
+   os pesos: só recomende quando o usuário pedir ou quando LoRA já não chega na qualidade (veja
+   "Full fine-tuning"). `lora` (16 bits) ou `qlora` (4 bits): recomende
+   QLoRA quando o modelo em 16 bits não cabe na GPU escolhida ou para usar uma instância menor;
+   explique o trade-off: cerca de 1/4 da memória dos pesos, treino um pouco mais lento e uma
+   pequena perda de qualidade em relação ao LoRA. No QLoRA o template aplica o adapter em todas
+   as camadas lineares (`lora_target_modules` vazio) e o submit instala o bitsandbytes pelo
    `requirements-qlora.txt`. `gradient_checkpointing: true` reduz mais a memória (~20% mais lento).
-2. **Modelo e tamanho:** o modelo precisa caber em uma GPU na v1. QLoRA reduz memória.
+2. **Modelo e tamanho:** com LoRA/QLoRA o modelo precisa caber em uma GPU (numa instância com
+   várias GPUs, cada GPU treina uma cópia: DDP). QLoRA reduz memória.
    O `base_model` pode ser um ID do Hub (`org/nome`) ou uma URI `s3://`. Para modelos do Hub,
    o cache central em `models/` é usado por padrão: não baixe o modelo no laptop nem o
    envie ao S3 à mão. Se o modelo ainda não estiver no cache, o `submit` roda um job de
@@ -98,7 +104,8 @@ indexada em vez de responder de memória. Nunca use APIs da v2 do SDK (`Estimato
    modelo antes (ex.: enquanto o usuário prepara o dataset): `iu-ai-engineer --json models
    cache <org/modelo>` mostra o plano; rode com `--yes` só com o ok do usuário.
 3. **Instância:** só as disponíveis na conta e na região default, com quota livre.
-4. **Dados:** JSONL (chat ou instruction), em `s3://` ou num **arquivo local** do usuário.
+4. **Dados:** JSONL no formato da técnica (tabela abaixo), em `s3://` ou num **arquivo local**
+   do usuário. O `size` lê uma amostra e aponta linhas fora do formato.
    - Arquivo local: ponha o caminho direto no `job.yaml` (`train_data: data/train.jsonl`,
      relativo à pasta do job, ou no `init --train-data`). O plano mostra para onde ele vai
      (`s3://<bucket>/datasets/<projeto>/<hash>/...`) e o tamanho, e o submit envia depois do ok.
@@ -113,6 +120,89 @@ indexada em vez de responder de memória. Nunca use APIs da v2 do SDK (`Estimato
    - Mudou o conteúdo do arquivo? O hash do plano muda: mostre o plano de novo e peça o ok.
 5. **Custo:** limites default (duração máxima, teto de custo, spot com checkpoint). O usuário
    pode aprovar ou editar.
+
+## Técnica
+
+| Técnica (`task`) | Quando usar | Dataset (cada linha do JSONL) |
+| --- | --- | --- |
+| SFT (`sft-lora`/`sft-qlora`) | Ensinar a responder: tom, formato, tarefa, domínio. Há a resposta certa de cada exemplo. | `prompt` + `completion`, ou `messages` (lista de chat) |
+| DPO (`dpo-…`) | Ajustar preferência: há pares de resposta boa × ruim para o mesmo prompt. Costuma vir depois de um SFT. | `prompt` + `chosen` + `rejected` |
+| ORPO (`orpo-…`) | Como o DPO, sem modelo de referência e sem SFT antes (uma etapa só). | `prompt` + `chosen` + `rejected` |
+| KTO (`kto-…`) | Preferência quando só há rótulo bom/ruim por resposta (sem pares), ex.: 👍/👎. | `prompt` + `completion` + `label` (true/false) |
+| CPT (`cpt-…`) | Pré-treino continuado: o modelo lê texto do domínio (manuais, contratos), sem pergunta e resposta. | `text` |
+| Script próprio (`custom`) | O usuário tem um `train.py` próprio (outra biblioteca, outra lógica). | definido pelo script |
+
+- Como explicar: DPO, ORPO e KTO ensinam a **preferir** um jeito de responder; o SFT ensina **o que**
+  responder. Para preferência, o modelo de referência é o próprio base com o adapter desligado
+  (não gasta GPU extra). DPO e ORPO processam duas respostas por exemplo: o `size` já conta
+  memória e tempo maiores (o DPO leva ~3× o tempo de um SFT do mesmo tamanho).
+- Hiperparâmetros de preferência no `job.yaml`: `beta` (padrão 0.1; maior = fica mais perto do
+  modelo base), `max_prompt_length` (parte do `max_length` para o prompt) e, no KTO,
+  `desirable_weight`/`undesirable_weight` para equilibrar bons e ruins.
+- Dados no formato de outra técnica (ex.: `prompt`/`completion` pedindo DPO): não troque a técnica
+  por conta própria; explique o formato que falta e as opções (montar os pares, usar KTO com
+  rótulos, ou SFT).
+
+## Full fine-tuning (`task: <técnica>-full`)
+
+- Como explicar: o LoRA treina uma "camada" pequena por cima do modelo; o full treina **todos os
+  pesos**. Pode chegar a mais qualidade em mudanças grandes, mas gasta ~16 bytes por parâmetro de
+  memória (um 8B pede ~128 GB antes das ativações) e o resultado é o **modelo inteiro** (do tamanho
+  do base), não um adapter.
+- Precisa de GPU com bf16 (g5, g6, g6e, p4d, p5). Modelos acima de ~1-2B pedem instância com
+  várias GPUs: o job roda com torchrun e FSDP divide pesos, gradientes e otimizador entre elas.
+  Rode o `size` (ele compara instâncias de várias GPUs no full) e mostre o custo: costuma ser
+  bem maior que o LoRA. Sugira o LoRA da mesma técnica como alternativa barata.
+- Checkpoints no full guardam pesos e otimizador (~7× o modelo cada): avise do disco e do S3.
+- DPO e KTO no full carregam também o modelo de referência (uma segunda cópia, dividida no FSDP).
+
+## ML clássico (`task: xgboost`, `sklearn` ou `lightgbm`)
+
+Para dados tabulares (CSV com cabeçalho ou Parquet) e um alvo a prever: churn, fraude, preço,
+demanda. Não há modelo base: o modelo é treinado do zero.
+
+- Criar: `iu-ai-engineer --json init <pasta> --task xgboost --train-data <arquivo ou s3://>
+  --target <coluna>` (template `tabular`). O `job.yaml` ganha a seção `tabular`: `target` (coluna
+  a prever), `problem_type` (`auto`, `classification` ou `regression`), `id_columns` (colunas
+  fora das features, ex.: id do cliente) e `test_size` (validação separada do treino quando não
+  há `validation_data`).
+- Qual família: XGBoost é o ponto de partida (rápido, bom com faltantes e categorias); LightGBM
+  para datasets grandes (mais rápido em muitas linhas); `sklearn` (RandomForest) como linha de
+  base simples ou para trocar por outro estimador do scikit-learn na zona ✏️ do `train.py`.
+- Imagem: o container nativo da AWS (`sagemaker-xgboost` ou `sagemaker-scikit-learn`), resolvido
+  pela tarefa; o LightGBM roda no do scikit-learn e o submit instala pelo
+  `requirements-lightgbm.txt`. Não use a DLC PyTorch nem escreva a URI de memória.
+- Máquina: **CPU** (ml.m5, c5, r5). Rode o `size`: ele compara instâncias de CPU pela RAM que o
+  dado pede (~5× o CSV, ~12× o Parquet) e estima tempo e custo. GPU só faz sentido para XGBoost
+  com dataset grande; para sklearn e LightGBM o plano avisa que a GPU é paga sem proveito.
+- O plano confere a coluna alvo no cabeçalho de um CSV local e bloqueia se ela não existir
+  (`tabular-target-missing`), listando as colunas: mostre a lista e pergunte qual é o alvo em vez
+  de adivinhar.
+- Hiperparâmetros: `num_round`, `learning_rate`, `max_depth`, `early_stopping_rounds` (XGBoost e
+  LightGBM); `n_estimators`, `max_depth`, `min_samples_leaf` (sklearn). Explique "rodada" como
+  "cada árvore nova que o modelo acrescenta".
+- Resultado: `model.json` (XGBoost), `model.txt` (LightGBM) ou `model.joblib` (sklearn) mais
+  `iu_model.json` (features na ordem, classes, alvo) no `model.tar.gz`. O resumo do run traz as
+  métricas de validação (accuracy, f1, AUC, logloss; ou RMSE, MAE, R²) e a importância das
+  features: explique o que cada uma significa para o problema do usuário.
+- Fora do escopo por enquanto: busca de hiperparâmetros (tuning job), deploy e inferência em lote.
+
+## Script de treino (train.py)
+
+O `init` copia o template com as zonas marcadas. Ao editar o `train.py` pelo usuário:
+- **✏️ PODE ALTERAR**: como o dataset vira mensagens (colunas, system prompt, limpeza), a
+  configuração do LoRA (camadas, dropout) e as amostras geradas no fim. Edite à vontade.
+- **⚠️ CUIDADO**: hiperparâmetros e `HP_DEFAULTS`, checkpoints, quantização, carregamento do
+  modelo, `load_rows`. Mude só sabendo o efeito e avise o usuário do que muda (o comentário de cada
+  bloco diz).
+- **🚫 NÃO ALTERAR**: `iu_tracking`, os caminhos do SageMaker (`SM_CHANNEL_*`, `SM_MODEL_DIR`), as
+  checagens de compatibilidade, o salvamento do adapter e do tokenizer na raiz de `SM_MODEL_DIR` e
+  a ordem do `main()`. Se o pedido do usuário exigir mexer aqui, explique o que quebra antes.
+- Batch, `max_length`, epochs e learning rate mudam no `job.yaml` (`set`), nunca no script: o plano
+  e o dimensionamento leem o `job.yaml`.
+- Script próprio do usuário: `task: custom`. O `estimate` avisa se faltar uma peça do contrato
+  (salvar em `SM_MODEL_DIR`, usar o `iu_tracking`, ler `SM_HPS` e os canais, checkpoints); repasse
+  os avisos ao usuário em linguagem simples, com o que acontece se ele seguir assim.
 
 TODO(F1): referências com tabela modelo × instância e hiperparâmetros por tarefa
 (insumos: doc do SDK v3 e repo amazon-sagemaker-examples).

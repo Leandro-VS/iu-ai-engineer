@@ -115,6 +115,7 @@ def validate_case(case: dict) -> list[str]:
 
 
 def setup_workdir(case: dict, work: Path) -> None:
+    from iu_ai_engineer.core import tasks
     from iu_ai_engineer.core.job_file import init_job, set_values
 
     work.mkdir(parents=True, exist_ok=True)
@@ -123,7 +124,9 @@ def setup_workdir(case: dict, work: Path) -> None:
         values = dict(setup["job"])
         if "model" in values:
             values["base_model"] = values.pop("model")
-        init_job(work, values)
+        if "target" in values:  # ML clássico (F8)
+            values["tabular.target"] = values.pop("target")
+        init_job(work, values, template=tasks.template_for(values.get("task", "sft-lora")))
     if setup.get("set"):
         set_values(work / "job.yaml", list(setup["set"].items()))
     for name, content in (setup.get("files") or {}).items():

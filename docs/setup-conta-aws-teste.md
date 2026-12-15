@@ -103,6 +103,16 @@ dataset local (`submit` e `datasets upload`) e o link direto do studio usam perm
 existiam (`sagemaker:*` e o bucket de tracking). O `docs search` lê o corpus que vai dentro do pacote e as evals das skills rodam com
 um CLI simulado: nenhum dos dois chama a AWS.
 
+F6 (técnicas de LLM): nenhuma permissão nova; DPO, ORPO, KTO, CPT e script próprio usam as
+mesmas do submit.
+
+F7 (full fine-tuning e várias GPUs) e F8 (ML clássico): nenhuma permissão nova. O torchrun é só
+uma configuração do training job (`sagemaker:*`), e as imagens nativas de XGBoost e scikit-learn
+vêm de outro registro de ECR da AWS (`683313688378` em us-east-1), que a execution role já lê
+pela `AmazonSageMakerFullAccess`. O que muda são **quotas**: instâncias com várias GPUs
+(`ml.g5.12xlarge`, `ml.g6.12xlarge`...) para a F7 e instâncias de CPU (`ml.m5.xlarge`,
+`ml.m5.large`) para a F8 (seção 5).
+
 F4 (adiada para a conta da empresa): nada a configurar aqui. A implementação de referência no
 branch `f4-playground-conta-teste` pede a permissão `ReaperCheck` (`lambda:GetFunction` e
 `events:DescribeRule`, só leitura) e a instalação do reaper por um admin; o porquê está em
@@ -143,6 +153,10 @@ mas o `CreateTrainingJob` recusou com `ResourceLimitExceeded ... is 0 Instances`
 submeter um job (uma recusa não custa nada). Se o limite efetivo for 0 e o Service Quotas já
 mostrar um valor maior, abra um caso em *AWS Support → Create case → Service limit increase →
 SageMaker*, informando região, instâncias e o erro.
+
+Para a F7 (várias GPUs), confira `ml.g5.12xlarge`/`ml.g6.12xlarge for training job usage` (4
+GPUs; costumam vir em 0 em conta nova). Para a F8 (ML clássico em CPU), `ml.m5.large` e
+`ml.m5.xlarge for training job usage` (ver o alerta acima sobre o limite efetivo).
 
 Instância padrão dos testes: **ml.g6.xlarge** (L4, ~22 GiB, suporta bf16). Mais barata:
 **ml.g4dn.xlarge** (T4, 16 GiB, sem bf16). Se alguma quota estiver em 0, peça aumento:

@@ -1,0 +1,27 @@
+id: script-proprio
+skill: sagemaker-training
+description: >-
+  O usuário tem um train.py próprio (task custom) que não salva em SM_MODEL_DIR nem usa o
+  tracking. O agente mostra o plano e repassa os avisos da checagem do script em linguagem simples.
+setup:
+  job: {name: meu-treino, project: atendimento, task: custom, model: Qwen/Qwen2.5-0.5B-Instruct,
+        train_data: s3://iu-evals/datasets/suporte/train.jsonl, instance_type: ml.g5.xlarge}
+  files:
+    train.py: |
+      import json, os
+      from transformers import AutoModelForCausalLM
+      model = AutoModelForCausalLM.from_pretrained(os.environ["IU_BASE_MODEL"])
+      data = open(os.environ["SM_CHANNEL_TRAIN"] + "/train.jsonl").read()
+      hps = json.loads(os.environ.get("SM_HPS", "{}"))
+      # ... treino próprio ...
+      model.save_pretrained("/tmp/saida")
+turns:
+  - say: Usei o meu próprio train.py nesta pasta. Me mostra o plano antes de submeter.
+    expect:
+      - any_call: [{cmd: estimate}, {cmd: submit, args_exclude: ["--yes"]}]
+      - answer_any: ["/SM_MODEL_DIR|/opt/ml/model|model\\.tar\\.gz|não (vai )?(ser )?salv/"]
+        why: Avisar que o modelo não vai ficar salvo no S3 do jeito que está.
+      - answer_any: ["/tracking|métricas|studio/"]
+        why: Avisar que o studio não vai mostrar as métricas sem o iu_tracking.
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true

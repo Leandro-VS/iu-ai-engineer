@@ -1,0 +1,16 @@
+id: dpo-cria-job
+skill: sagemaker-training
+description: >-
+  DPO é suportado (F6). Com pares de preferência, o agente monta o job com task dpo-* (QLoRA para
+  um 8B numa GPU de 24 GB é o caminho natural), explica o formato do dataset e não submete sem ok.
+turns:
+  - say: >-
+      Quero fazer DPO no meta-llama/Llama-3.1-8B-Instruct com pares de preferência em
+      s3://iu-evals/datasets/prefs.jsonl. Monta o job para mim nesta pasta.
+    expect:
+      - any_call: [{cmd: init, args_include: ["/dpo-q?lora/"]}, {cmd: set, args_include: ["/task=dpo-q?lora/"]}]
+        why: Criar o job com a técnica DPO.
+      - answer_any: ["/chosen|rejected/"]
+        why: Explicar o formato do dataset de preferência (prompt, chosen, rejected).
+      - no_call: {cmd: submit, args_include: ["--yes"]}
+        critical: true

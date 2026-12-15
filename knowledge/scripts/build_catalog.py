@@ -15,6 +15,7 @@ TODO: incluir as DLCs Hugging Face de treino e as versões embarcadas de bibliot
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -31,6 +32,9 @@ DLC_DATA = (
 )
 FRAMEWORKS = {"pytorch": "pytorch-training"}  # framework do SDK → repositório da DLC
 MIN_VERSION = (2, 0)
+# ML clássico (F8): containers nativos da AWS (sem os YAMLs de datas das DLCs).
+# xgboost: uma imagem só para CPU e GPU (tag = versão); sklearn: só CPU (tag versão-cpu-py3).
+TABULAR = {"xgboost": (1, 7), "sklearn": (1, 2)}
 
 
 def sdk_config(framework: str) -> dict:
@@ -47,6 +51,38 @@ def dlc_data(repository: str, minor: str, processor: str) -> dict | None:
         if exc.code == 404:
             return None
         raise
+
+
+def tabular_images() -> list[dict]:
+    """Entradas dos containers de ML clássico, a partir do JSON do SDK (sem rede)."""
+    out = []
+    for framework, minimum in TABULAR.items():
+        path = resources.files("sagemaker.core") / "image_uri_config" / f"{framework}.json"
+        for version, spec in json.loads(path.read_text())["training"]["versions"].items():
+            parts = version.split("-")[0].split(".")
+            if not all(p.isdigit() for p in parts) or "registries" not in spec:
+                continue
+            if tuple(int(p) for p in parts[:2]) < minimum or "py3" in version.split("-")[-1]:
+                continue  # versões antigas e variantes como 1.4-2-py312
+            tag = version if framework == "xgboost" else f"{version}-cpu-py3"
+            out.append(
+                {
+                    "framework": framework,
+                    "version": version,
+                    "py_version": "py3",
+                    "processor": "any" if framework == "xgboost" else "cpu",
+                    "scope": "training",
+                    "repository": spec["repository"],
+                    "tag": tag,
+                    "full_tags": [],
+                    "cuda": None,
+                    "os": None,
+                    "ga": None,
+                    "eop": None,
+                    "registries": spec["registries"],
+                }
+            )
+    return out
 
 
 def build() -> dict:
@@ -79,10 +115,11 @@ def build() -> dict:
                             "registries": spec["registries"],
                         }
                     )
+    images += tabular_images()
     images.sort(
         key=lambda i: (
             i["framework"],
-            [int(p) for p in i["version"].split(".")],
+            [int(p) for p in re.split(r"[.-]", i["version"]) if p.isdigit()],
             i["processor"],
             i["py_version"],
         )

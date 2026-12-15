@@ -130,6 +130,67 @@ os mesmos pontos estão marcados com `TODO(adiado)`, `TODO(validar)` ou `TODO(F<
       configuração e submissão; o studio só acompanha. Implementação de referência no branch
       `f5-studio-submit`.
 
+## F6 · Técnicas de LLM (implementada em 10/12/2026; validação real pendente)
+
+- [x] `task` = `<técnica>-<adapter>` (sft, dpo, orpo, kto, cpt × lora, qlora) e `custom`.
+- [x] Template único com DPO/ORPO/KTO (TRL) e CPT; zonas ✏️ ⚠️ 🚫 comentadas; só o adapter
+      treinado é salvo; `trl>=0.19` no requirements.
+- [x] Formato do dataset por técnica no `size`; memória e tempo com fatores por técnica.
+- [x] Checagem do contrato do script no `estimate` (avisos) e campo `script` no plano.
+- [x] Skill `sagemaker-training` (tabela de técnicas, zonas do script, script próprio) e evals
+      10 (DPO cria job), 21 (escolha), 30 (GRPO ainda não) e 31 (script próprio).
+- [x] Teste de fumaça das cinco técnicas em CPU (`spikes/f6-template-smoke`).
+- [ ] Validar na conta de teste: um DPO e um KTO pequenos (Qwen2.5-0.5B, g5.xlarge), um ORPO em
+      QLoRA e um CPT; conferir memória real × estimada (fatores 2× e 3×), tempo e as métricas de
+      preferência no studio (rewards/chosen, rewards/margins...).
+- [ ] Studio: agrupar as métricas de preferência (rewards/*, logps/*) numa seção própria.
+- [ ] RLVR/RLAIF (GRPO): decidir o caminho (spike em `docs/design.md`):
+  - A) trainers da AWS em modo serverless: menos código; modelos só do catálogo da AWS, recompensa
+       em Lambda (governança da empresa), custo pela tabela de Model Customization e métricas no
+       MLflow gerenciado (o studio só veria status);
+  - B) trainers da AWS como training job: plano e custo funcionam, mas as receitas pedem 8+ GPUs
+       (dezenas de US$/h);
+  - C) GRPO do TRL no nosso template (recompensas em Python num `rewards.py`, vLLM colocado na
+       mesma GPU, LoRA): qualquer modelo do Hub e o nosso cache, tracking e studio; para modelos
+       pequenos e médios numa GPU; mais código para manter.
+- [ ] Na empresa (se A ou B): permissões de model package group, AI Registry, Lambda e acesso ao
+      SageMaker Public Hub.
+
+## F7 · Full fine-tuning e várias GPUs (implementada em 14/12/2026; validação em GPU pendente)
+
+- [x] Adapter `full` (`<técnica>-full`), FSDP `full_shard` no full e DDP no LoRA/QLoRA com várias
+      GPUs (`torchrun` pelo `ModelTrainer(distributed=Torchrun())`).
+- [x] Memória (16 B/parâmetro ÷ GPUs; referência no DPO/KTO), RAM do host, tempo (6N) e
+      candidatas de várias GPUs no `size`; avisos no plano; `full-needs-bf16`.
+- [x] Template rank-aware (só o rank 0 grava), `trainer.save_model` no full.
+- [x] Teste de fumaça em CPU: full num processo (sft/dpo/kto) e LoRA com DDP em 2 processos.
+- [ ] **Validar FSDP em GPU** (não roda em CPU): `sft-full` de um modelo de 0,5–1,5B em
+      `ml.g5.12xlarge` ou `ml.g6.12xlarge`, conferindo que o `model.safetensors` sai inteiro, a
+      memória real × estimada e o tempo.
+- [ ] Validar DDP em GPU (`sft-lora` em `ml.g6.12xlarge`): 4 processos, batch efetivo × 4, tempo.
+- [ ] DPO/KTO full com FSDP: o TRL cria o modelo de referência com o mesmo FSDP? Conferir memória.
+- [ ] Quotas de instâncias com várias GPUs (training job usage) na conta de teste e na empresa.
+- Fora do escopo: várias instâncias (multi-node) e DeepSpeed.
+
+## F8 · ML clássico (implementada em 14/12/2026; validação real pendente)
+
+- [x] Tarefas `xgboost`, `sklearn`, `lightgbm`; seção `tabular` no `job.yaml`; `base_model`
+      opcional; framework pela tarefa.
+- [x] Containers nativos no catálogo (`sagemaker-xgboost`, `sagemaker-scikit-learn`).
+- [x] Template `tabular` com zonas, métricas por rodada (XGBoost/LightGBM), `iu_model.json`,
+      `error.json` de alvo ausente; teste de fumaça local das três famílias.
+- [x] Plano (alvo no CSV local, aviso de GPU, RAM), `size` em CPU, studio ("rodada", sem GPU),
+      skill (seção "ML clássico") e eval `33-xgboost-churn`.
+- [ ] **Validar o `ModelTrainer` (SDK v3) com os containers nativos**: o driver `sm_train.sh`,
+      o `pip install -r requirements.txt` e o `iu_tracking` rodando no Python de cada imagem
+      (XGBoost 3.0-5, scikit-learn 1.4-2). Conferir versões de pandas/numpy/pyarrow que vêm
+      nelas (o template usa `pd.api.types`, compatível com pandas 1.x e 2.x).
+- [ ] Quota de `ml.m5.xlarge for training job usage`: na conta de teste o limite efetivo era 0
+      (seção 5 do guia de setup), pedir aumento antes do primeiro job.
+- [ ] Calibrar o tempo do `size` com um job real (fator 1,5e-8 s por célula × rodada).
+- [ ] Rodar a eval `33-xgboost-churn` no Claude Code + Sonnet.
+- Depois: Automatic Model Tuning, deploy/inferência em lote (com a F4 na empresa).
+
 ## F4 · Playground (adiada em 09/12/2026 para a conta da empresa)
 
 Decisão: o deploy do endpoint só será implementado quando o projeto for para a conta da empresa,
@@ -302,7 +363,8 @@ menor custo ou menor tempo), a skill ajuda o cientista a dimensionar a máquina.
       `iu-ai-engineer size job.yaml` e seção "Dimensionamento" no plano.
 - Fora do escopo (decisão): calibração com os runs anteriores e job de perfil. As estimativas
   são teóricas e o plano deve dizer isso.
-- Limite da v1: uma instância; instâncias com várias GPUs exigem treino distribuído.
+- Limite da v1: uma instância; instâncias com várias GPUs exigem treino distribuído (feito na
+  F7: torchrun com DDP ou FSDP).
 
 ## Tratamento de erros da AWS (rascunho em 30/11/2026; consolidar no teste na conta da empresa)
 
@@ -356,6 +418,9 @@ conta no nome.
 
 ## Validar na conta da empresa (teste final, depois de todas as fases)
 
+Roteiro completo para o agente que vai ajudar na validação (o que foi feito na conta de teste, o
+que adaptar e a ordem dos testes): `docs/validacao-conta-empresa.md`.
+
 Decisão (30/11/2026): o teste na conta da empresa fica para o fim. Tudo foi validado na conta
 pessoal de teste, que não tem SCPs, KMS, VPC obrigatória nem proxy. Cada fase lista aqui o que
 pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os riscos dela.
@@ -385,7 +450,8 @@ pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os r
 - [ ] CloudWatch Logs (`logs`) e `list_training_jobs`/`update_training_job` (warm pool)
       permitidos para os usuários.
 - [ ] Retomada de checkpoint num job spot interrompido (não validada nem na conta de teste).
-- [ ] Instalação: `uv tool install` a partir do índice interno; `skills install` nas máquinas
+- [ ] Instalação: pacote publicado no repositório privado da empresa e a skill instalando o
+      pacote na máquina (só na empresa; seção 3.1 do roteiro); `skills install` nas máquinas
       da empresa (Devin CLI, Linux e Windows).
 - [ ] Consolidar o tratamento de erros (seção acima) com os erros reais.
 
@@ -401,6 +467,11 @@ pode quebrar lá e precisa ser conferido. Ao terminar uma fase, acrescentar os r
 - [ ] F3: instalação do studio (MLflow, Gradio) nos laptops da empresa, portas locais, leitura do
       S3 com KMS.
 - [ ] F4: ver "F4 · Endpoint e reaper na conta da empresa" abaixo.
+- [ ] F6: `trl` pelo pip no job (mirror); DPO/KTO/ORPO/CPT pequenos.
+- [ ] F7: quotas de instâncias com várias GPUs; FSDP e DDP em GPU (primeira vez em qualquer
+      conta).
+- [ ] F8: ECR dos containers nativos (outra conta de ECR por região) acessível pela VPC;
+      `pyarrow`/`lightgbm` pelo mirror; quota de CPU de treino.
 
 ### F4 · Endpoint e reaper na conta da empresa (anotado em 09/12/2026)
 
@@ -445,10 +516,8 @@ Como adaptar o código (não decidido):
 
 Técnicas além do SFT (DPO, multi-GPU, full FT, CPT, RL): `docs/roadmap-tecnicas.md`.
 
-Ver `docs/design.md`, seção Roadmap (F0 a F6).
+Ver `docs/design.md`, seção Roadmap (F0 a F8).
 
-- F6 · ML clássico (XGBoost primeiro, depois scikit-learn e LightGBM): última fase, decidida em
-  04/12/2026. Desenho em `docs/design.md`, seção Roadmap.
-- [ ] Enquanto a F6 não chega: regra explícita na skill `sagemaker-training` (ML clássico e
-      tabular "ainda não suportado", nunca criar job na AWS por fora do CLI), descrição da skill
-      acionando em qualquer pedido de treino no SageMaker e eval "treina um XGBoost".
+- F7 · Full fine-tuning e várias GPUs: implementada em 14/12/2026 (seção "F7" acima).
+- F8 · ML clássico: implementada em 14/12/2026 (seção "F8" acima).
+- Gate final: roteiro de validação na conta da empresa em `docs/validacao-conta-empresa.md`.

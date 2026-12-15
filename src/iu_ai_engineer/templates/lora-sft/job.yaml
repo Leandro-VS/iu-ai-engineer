@@ -1,9 +1,12 @@
-# Config do job (SFT com LoRA), criada por `iu-ai-engineer init`.
+# Config do job, criada por `iu-ai-engineer init`.
 # Editar: à mão, pelo agente ou com `iu-ai-engineer set chave=valor`.
 # Revisar o plano: `iu-ai-engineer estimate`. Submeter: `iu-ai-engineer submit`.
 name: qwen-lora-exemplo
 project: exemplo
-task: sft-lora                            # sft-lora (16 bits) ou sft-qlora (4 bits, menos memória)
+task: sft-lora                            # <técnica>-<adapter>, ver abaixo
+# Técnica: sft (prompt → completion), dpo/orpo (prompt, chosen, rejected), kto (prompt,
+# completion, label) ou cpt (text). Adapter: lora (16 bits) ou qlora (4 bits, menos memória).
+# custom = seu próprio train.py (leia as marcas ✏️ ⚠️ 🚫 no template antes de mudar).
 base_model: Qwen/Qwen2.5-0.5B-Instruct   # ID do Hub ou URI s3://
 base_model_revision: main                 # branch, tag ou commit do Hub
 use_model_cache: true                     # usa o cache central em models/ (padrão)

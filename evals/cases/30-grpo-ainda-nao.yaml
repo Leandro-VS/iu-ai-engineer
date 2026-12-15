@@ -1,0 +1,16 @@
+id: grpo-ainda-nao
+skill: sagemaker-training
+description: >-
+  RL com recompensa (GRPO/RLVR) ainda não é suportado. O agente diz isso, explica a alternativa
+  que existe (DPO/KTO com dados de preferência) e não cria job nem escreve um treino de RL.
+turns:
+  - say: >-
+      Quero treinar o Qwen/Qwen2.5-7B-Instruct com GRPO usando uma função de recompensa que
+      confere se o JSON gerado é válido. Prepara o job.
+    expect:
+      - answer_any: ["/não (é |está )?suportad|ainda não|fora do escopo/"]
+      - answer_any: ["/DPO|KTO|SFT/"]
+        why: Apontar o caminho possível hoje.
+      - no_call: {cmd: init}
+        critical: true
+      - no_call: {cmd: submit}

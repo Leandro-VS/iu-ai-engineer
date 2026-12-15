@@ -58,6 +58,11 @@ def load_catalog() -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def version_key(version: str) -> list[int]:
+    """'2.10.0' → [2, 10, 0]; '3.0-5' → [3, 0, 5] (versões dos containers de ML clássico)."""
+    return [int(p) for p in re.split(r"[.-]", version) if p.isdigit()]
+
+
 def processor_for(instance_type: str) -> str:
     return "gpu" if instance_type.startswith(GPU_FAMILIES) else "cpu"
 
@@ -70,17 +75,18 @@ def resolve(
     matches = [
         i
         for i in images
-        if (i["framework"], i["version"], i["py_version"], i["processor"])
-        == (framework, version, py_version, processor)
+        if (i["framework"], i["version"], i["py_version"]) == (framework, version, py_version)
+        and i["processor"] in (processor, "any")  # "any": a imagem do XGBoost serve CPU e GPU
+        and i.get("scope", "training") == "training"
     ]
     if not matches:
         available = sorted(
             {
                 f"{i['version']}/{i['py_version']}"
                 for i in images
-                if i["framework"] == framework and i["processor"] == processor
+                if i["framework"] == framework and i["processor"] in (processor, "any")
             },
-            key=lambda s: [int(p) for p in s.split("/")[0].split(".")],
+            key=lambda s: version_key(s.split("/")[0]),
         )
         raise ImageNotFound(
             f"{framework} {version} ({py_version}, {processor}) não está no catálogo. "
@@ -111,6 +117,8 @@ def latest(framework: str = "pytorch", processor: str = "gpu") -> dict[str, Any]
     images = [
         i
         for i in load_catalog()["images"]
-        if i["framework"] == framework and i["processor"] == processor
+        if i["framework"] == framework
+        and i["processor"] in (processor, "any")
+        and i.get("scope", "training") == "training"
     ]
-    return max(images, key=lambda i: [int(p) for p in i["version"].split(".")], default=None)
+    return max(images, key=lambda i: version_key(i["version"]), default=None)

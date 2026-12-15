@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from iu_ai_engineer.core.config import (
     DEFAULT_FRAMEWORK,
@@ -18,9 +18,11 @@ from iu_ai_engineer.core.config import (
     TOOL_TAG_KEY,
     TOOL_TAG_VALUE,
 )
+from iu_ai_engineer.core.tasks import TASKS
 
-# Tarefas da v1. TODO(pós-v1): "dpo" e "full-ft".
-Task = Literal["sft-lora", "sft-qlora"]
+# Tarefas: <técnica>-<adapter> (sft, dpo, orpo, kto, cpt × lora, qlora) ou custom (script
+# próprio). Lista e regras em core/tasks.py. TODO(F7): full fine-tuning; RLVR/RLAIF pendente.
+Task = Literal[TASKS]  # type: ignore[valid-type]
 
 JOB_NAME_PATTERN = r"^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$"
 
@@ -64,13 +66,37 @@ class WarmPool(BaseModel):
 
 
 class Framework(BaseModel):
-    """Framework da DLC; usado para resolver a imagem quando image_uri não é informado."""
+    """Framework da imagem; usado para resolver a imagem quando image_uri não é informado.
+
+    LLM: DLC PyTorch. ML clássico (F8): container nativo do XGBoost ou do scikit-learn (o default
+    sai da tarefa quando o job.yaml não traz `framework`)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Literal["pytorch"] = DEFAULT_FRAMEWORK
+    name: Literal["pytorch", "xgboost", "sklearn"] = DEFAULT_FRAMEWORK
     version: str = DEFAULT_FRAMEWORK_VERSION
     py_version: str = DEFAULT_PY_VERSION
+
+
+class Tabular(BaseModel):
+    """ML clássico (F8): o que o dado tem e o que prever."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target: str = Field(min_length=1, description="Coluna a prever")
+    problem_type: Literal["auto", "classification", "regression"] = Field(
+        default="auto",
+        description="auto: classificação se o alvo for texto ou tiver poucos valores distintos",
+    )
+    id_columns: list[str] = Field(
+        default_factory=list, description="Colunas que não entram como feature (ex.: id)"
+    )
+    test_size: float = Field(
+        default=0.2,
+        gt=0,
+        lt=0.9,
+        description="Fração separada para validação quando validation_data está vazio",
+    )
 
 
 class JobSpec(BaseModel):
@@ -79,9 +105,11 @@ class JobSpec(BaseModel):
     name: str = Field(pattern=JOB_NAME_PATTERN, description="Nome do training job")
     project: str = Field(min_length=1, description="Nome do projeto, vira tag obrigatória")
     task: Task
-    base_model: str = Field(
+    base_model: str | None = Field(
+        default=None,
         min_length=1,
-        description="ID do modelo no Hugging Face Hub (org/nome) ou URI s3:// de um modelo",
+        description="LLM: ID do modelo no Hugging Face Hub (org/nome) ou URI s3:// de um modelo. "
+        "ML clássico: não se aplica.",
     )
     base_model_revision: str = Field(
         default="main", description="Branch, tag ou commit do Hub; ignorado para s3://"
@@ -109,6 +137,36 @@ class JobSpec(BaseModel):
     limits: Limits = Field(default_factory=Limits)
     checkpoints: Checkpoints = Field(default_factory=Checkpoints)
     warm_pool: WarmPool = Field(default_factory=WarmPool)
+    tabular: Tabular | None = Field(
+        default=None, description="ML clássico (xgboost, sklearn, lightgbm): coluna alvo e afins"
+    )
+
+    @model_validator(mode="after")
+    def _task_fields(self) -> JobSpec:
+        from iu_ai_engineer.core import tasks
+
+        if tasks.is_tabular(self.task):
+            if self.tabular is None:
+                raise ValueError(
+                    f"task {self.task} precisa da seção tabular com a coluna alvo (tabular.target)"
+                )
+            name, version, py = tasks.default_framework(self.task)  # type: ignore[misc]
+            if "framework" not in self.model_fields_set:
+                self.framework = Framework(name=name, version=version, py_version=py)
+            elif self.framework.name != name:
+                raise ValueError(
+                    f"task {self.task} usa o framework {name} (recebido: {self.framework.name})"
+                )
+        else:
+            if not self.base_model:
+                raise ValueError(f"task {self.task} precisa de base_model (org/nome ou s3://)")
+            if self.framework.name != "pytorch":
+                raise ValueError("LLM usa framework.name: pytorch")
+            if self.tabular is not None:
+                raise ValueError(
+                    "a seção tabular é só para ML clássico (xgboost, sklearn, lightgbm)"
+                )
+        return self
 
     @field_validator("train_data", "validation_data")
     @classmethod
@@ -123,8 +181,8 @@ class JobSpec(BaseModel):
 
     @field_validator("base_model")
     @classmethod
-    def _hub_id_or_s3(cls, value: str) -> str:
-        if value.startswith("s3://"):
+    def _hub_id_or_s3(cls, value: str | None) -> str | None:
+        if value is None or value.startswith("s3://"):
             return value
         from iu_ai_engineer.models.cache import validate_model_id
 
@@ -132,7 +190,7 @@ class JobSpec(BaseModel):
 
     @property
     def model_from_s3(self) -> bool:
-        return self.base_model.startswith("s3://")
+        return bool(self.base_model and self.base_model.startswith("s3://"))
 
     @field_validator("execution_role")
     @classmethod

@@ -37,6 +37,18 @@ def is_cache(rec: RunRecord) -> bool:
     return rec.tags.get("iu.kind") == "model_cache"
 
 
+def is_tabular(rec: RunRecord) -> bool:
+    """ML clássico (F8): rodadas (árvores) em vez de passos, sem GPU."""
+    from iu_ai_engineer.core import tasks
+
+    return tasks.is_tabular(rec.tags.get("iu.task") or "")
+
+
+def step_word(rec: RunRecord, plural: bool = False) -> str:
+    word = "rodada" if is_tabular(rec) else "passo"
+    return word + ("s" if plural else "")
+
+
 def phase_label(rec: RunRecord) -> str:
     """Fase para mostrar; no job de cache, a execução no container é o download do modelo."""
     label = rec.snapshot.get("phase_label") or status_label(rec.status)
@@ -166,7 +178,10 @@ def summary(rec: RunRecord) -> str:
             f"{_e(phase)} · job rodando há {b(format_seconds(elapsed))}" if elapsed else _e(phase)
         )
         if step is not None:
-            text += f", no passo {b(step)}" + (f" de {b(total)}" if total else "")
+            text += (
+                f", na {step_word(rec)} {b(step)}" if is_tabular(rec) else f", no passo {b(step)}"
+            )
+            text += f" de {b(total)}" if total else ""
         if isinstance(loss, int | float):
             text += f", com loss {b(_num(loss))}"
         text += "."
@@ -175,7 +190,7 @@ def summary(rec: RunRecord) -> str:
     elif rec.status == "Completed":
         text = f"Concluído em {b(format_seconds(elapsed))}" if elapsed else "Concluído"
         if step is not None:
-            text += f", {b(step)} passos"
+            text += f", {b(step)} {step_word(rec, plural=True)}"
         if isinstance(loss, int | float):
             text += f", loss final {b(_num(loss))}"
         text += "."
@@ -226,10 +241,15 @@ def timeline(rec: RunRecord) -> str:
         pct = min(100.0, 100.0 * step / total)
     else:
         pct = 0.0
+    word = step_word(rec).capitalize()
     head = (
-        f"<b>Passo {_e(step)} de {_e(total)}</b>"
+        f"<b>{word} {_e(step)} de {_e(total)}</b>"
         if step is not None and total
-        else (f"<b>Passo {_e(step)}</b>" if step is not None else "<b>Sem passos ainda</b>")
+        else (
+            f"<b>{word} {_e(step)}</b>"
+            if step is not None
+            else f"<b>Sem {step_word(rec, plural=True)} ainda</b>"
+        )
     )
     shown = [f"{_e(k)} {_e(_num(v))}" for k, v in metrics.items() if isinstance(v, int | float)]
     if shown:
@@ -355,6 +375,9 @@ def numbers(rec: RunRecord) -> str:
     if is_cache(rec):  # job em CPU que só baixa o modelo: sem GPU nem treino
         cells = [cells[1], cells[2]]
         style = ' style="grid-template-columns: repeat(2, minmax(0, 1fr))"'
+    elif is_tabular(rec):  # ML clássico em CPU: sem memória de GPU
+        cells = cells[1:]
+        style = ' style="grid-template-columns: repeat(3, minmax(0, 1fr))"'
     html = "".join(
         f'<div class="iu-num"><span class="iu-num-label">{_e(a)}</span>'
         f'<span class="iu-num-value">{_e(b)}</span><span class="iu-num-sub">{_e(c)}</span>'

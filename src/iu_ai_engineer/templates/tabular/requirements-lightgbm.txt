@@ -1,0 +1,3 @@
+# task: lightgbm roda no container do scikit-learn; o submit usa este arquivo.
+-r requirements.txt
+lightgbm>=4.3

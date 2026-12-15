@@ -38,7 +38,23 @@ PRICES = {
     "ml.g6e.xlarge": 2.3486,
     "ml.g6e.2xlarge": 2.8536,
     "ml.p3.2xlarge": 3.825,
+    # Várias GPUs (F7: full fine-tuning e DDP).
+    "ml.g5.12xlarge": 7.09,
+    "ml.g6.12xlarge": 5.752,
+    "ml.g6e.12xlarge": 13.12,
+    "ml.g5.48xlarge": 20.36,
+    "ml.g6e.48xlarge": 37.66,
+    "ml.p4d.24xlarge": 37.688,
+    "ml.p4de.24xlarge": 47.11,
+    "ml.p5.48xlarge": 63.296,
+    # CPU (job de cache e ML clássico, F8).
+    "ml.m5.large": 0.115,
     "ml.m5.xlarge": 0.23,
+    "ml.m5.2xlarge": 0.461,
+    "ml.m5.4xlarge": 0.922,
+    "ml.c5.2xlarge": 0.408,
+    "ml.r5.2xlarge": 0.605,
+    "ml.r5.4xlarge": 1.21,
 }
 DEFAULT_QUOTAS = {name: 1.0 for name in PRICES}
 
@@ -92,6 +108,8 @@ class World:
         return (self.data.get("models") or {}).get(model_id) or {}
 
     def model_status(self, spec: Any, bucket: str | None) -> ModelStatus:
+        if spec.base_model is None:  # ML clássico (F8)
+            return ModelStatus(source="none", cache="n/a")
         if spec.base_model.startswith("s3://"):
             return ModelStatus(source="s3", cache="n/a", s3_uri=spec.base_model)
         fixture = self.models_fixture.get(spec.base_model)
@@ -154,6 +172,10 @@ class World:
         info = (self.data.get("datasets") or {}).get(uri)
         if info is None:
             raise ValueError("NoSuchKey (simulado)")
+        if "csv" in info:  # ML clássico (F8): o cabeçalho e as linhas vêm do caso
+            text = info["csv"]
+            total = int(info.get("total_bytes", len(text.encode())))
+            return text, len(text.encode()), total
         rows = int(info.get("rows", 1000))
         prompt_chars = int(info.get("prompt_chars", 400))
         completion_chars = int(info.get("completion_chars", 600))

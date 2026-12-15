@@ -93,6 +93,17 @@ FIXED_NAMES = {
 _REVERSE = {v: k for k, v in FIXED_NAMES.items()}
 
 
+def model_type(task: str | None) -> str:
+    """Tipo do LoggedModel: adapter (LoRA/QLoRA), modelo inteiro (full) ou ML clássico."""
+    from iu_ai_engineer.core import tasks
+
+    if task and tasks.is_tabular(task):
+        return f"{task}-model"
+    if task and task.endswith("-full"):
+        return "full-model"
+    return "lora-adapter"
+
+
 def mlflow_name(key: str) -> str:
     """Nome curto do studio → nome da métrica no MLflow (com a seção e o número)."""
     if key in FIXED_NAMES:
@@ -282,7 +293,7 @@ class RunStore:
             source_run_id=run_id,
             tags={"mlflow.model.isExternal": "true", "iu.s3_uri": s3_uri},
             params={k: _text(v) for k, v in params.items() if v is not None},
-            model_type="lora-adapter",
+            model_type=model_type(params.get("task")),
         )
         self.client.finalize_logged_model(model.model_id, LoggedModelStatus.READY)
         self.client.log_outputs(run_id, [LoggedModelOutput(model.model_id, step=0)])

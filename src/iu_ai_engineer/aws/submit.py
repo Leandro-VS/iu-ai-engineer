@@ -93,16 +93,37 @@ class SubmitResult:
     checkpoint_uri: str | None = None
 
 
+def multi_gpu(spec: JobSpec) -> bool:
+    """Instância com mais de uma GPU num job de LLM: roda com torchrun."""
+    from iu_ai_engineer.catalogs import instances
+    from iu_ai_engineer.core import tasks
+
+    if tasks.is_tabular(spec.task):
+        return False
+    info = instances.get(spec.instance_type) or {}
+    return int(info.get("gpu_count") or 1) > 1
+
+
 def select_requirements(target: Path, task: str) -> str | None:
     """Arquivo de requirements do job. QLoRA precisa do bitsandbytes."""
+    from iu_ai_engineer.core import tasks
+
     plain = target / "requirements.txt"
-    if task == "sft-qlora":
+    if task == "lightgbm":
+        lgbm = target / "requirements-lightgbm.txt"
+        if not lgbm.exists():
+            raise SubmitError(
+                "task lightgbm precisa do pacote lightgbm: crie requirements-lightgbm.txt "
+                "(o `init` cria) com `-r requirements.txt` e `lightgbm`."
+            )
+        return lgbm.name
+    if tasks.is_qlora(task):
         if (target / "requirements-qlora.txt").is_file():
             return "requirements-qlora.txt"
         if plain.is_file() and "bitsandbytes" in plain.read_text(encoding="utf-8"):
             return "requirements.txt"
         raise SubmitError(
-            "task sft-qlora precisa do bitsandbytes: crie requirements-qlora.txt (o `init` cria) "
+            f"task {task} precisa do bitsandbytes: crie requirements-qlora.txt (o `init` cria) "
             "ou adicione bitsandbytes ao requirements.txt."
         )
     return "requirements.txt" if plain.is_file() else None
@@ -143,7 +164,9 @@ def _sdk() -> dict[str, Any]:
             Tag,
         )
         from sagemaker.train import ModelTrainer
+        from sagemaker.train.distributed import Torchrun
     return {
+        "Torchrun": Torchrun,
         "Session": Session,
         "Channel": Channel,
         "DataSource": DataSource,
@@ -492,10 +515,13 @@ def submit_job(
         "IU_TASK": spec.task,
         "IU_FRAMEWORK_VERSION": (plan.image_info or {}).get("version") or "",
         "IU_IMAGE_CUDA": (plan.image_info or {}).get("cuda") or "",
-        "IU_BASE_MODEL": spec.base_model,
+        "IU_BASE_MODEL": spec.base_model or "",
         "IU_BASE_MODEL_REVISION": plan.model.commit or spec.base_model_revision,
         "HF_HUB_DISABLE_TELEMETRY": "1",
     }
+    if spec.tabular is not None:
+        # ML clássico (F8): o template lê alvo, tipo de problema e colunas de id daqui.
+        environment["IU_TABULAR"] = json.dumps(spec.tabular.model_dump(mode="json"))
     limits = spec.limits
     stopping = sdk["StoppingCondition"](max_runtime_in_seconds=limits.max_run_seconds)
     if limits.use_spot:
@@ -550,6 +576,9 @@ def submit_job(
             environment=environment,
             hyperparameters={k: str(v) for k, v in spec.hyperparameters.items()},
             tags=tags,
+            # Várias GPUs na instância (F7): torchrun com um processo por GPU (DDP no LoRA/QLoRA,
+            # FSDP no full fine-tuning). Uma GPU: o script roda direto, como antes.
+            distributed=sdk["Torchrun"]() if multi_gpu(spec) else None,
         )
         trainer.train(input_data_config=_inputs(spec, plan, sdk), wait=False, logs=False)
     job_name = trainer._latest_training_job.training_job_name

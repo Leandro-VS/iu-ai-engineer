@@ -214,23 +214,44 @@ def init(
     directory: Annotated[Path, typer.Argument(help="Pasta do job (padrão: a atual)")] = Path("."),
     name: Annotated[str | None, typer.Option(help="Nome do job")] = None,
     project: Annotated[str | None, typer.Option(help="Projeto (vira a tag project)")] = None,
-    task: Annotated[str | None, typer.Option(help="sft-lora ou sft-qlora")] = None,
-    model: Annotated[str | None, typer.Option(help="Modelo base: org/nome do Hub ou s3://")] = None,
+    task: Annotated[
+        str | None,
+        typer.Option(
+            help="LLM: <técnica>-<adapter> (sft, dpo, orpo, kto ou cpt com lora, qlora ou "
+            "full) ou custom. ML clássico: xgboost, sklearn ou lightgbm"
+        ),
+    ] = None,
+    model: Annotated[
+        str | None, typer.Option(help="LLM: modelo base (org/nome do Hub ou s3://)")
+    ] = None,
     train_data: Annotated[
         str | None,
         typer.Option(
-            help="Dataset de treino: s3://...jsonl ou um arquivo local (enviado no submit)"
+            help="Dataset de treino: s3://... ou um arquivo local (enviado no submit). LLM: "
+            ".jsonl; ML clássico: .csv com cabeçalho ou .parquet"
         ),
     ] = None,
     instance_type: Annotated[str | None, typer.Option(help="Instância do treino")] = None,
+    target: Annotated[
+        str | None, typer.Option(help="ML clássico: coluna a prever (tabular.target)")
+    ] = None,
+    problem_type: Annotated[
+        str | None,
+        typer.Option(help="ML clássico: auto, classification ou regression"),
+    ] = None,
     force: Annotated[bool, typer.Option(help="Sobrescreve arquivos existentes.")] = False,
 ) -> None:
-    """Cria job.yaml, train.py e requirements.txt a partir do template (SFT com LoRA)."""
+    """Cria job.yaml, train.py e requirements a partir do template da tarefa.
+
+    LLM (template lora-sft): SFT, DPO, ORPO, KTO e pré-treino continuado, com LoRA, QLoRA ou full
+    fine-tuning; com task: custom, o train.py é seu. ML clássico (template tabular): XGBoost,
+    scikit-learn ou LightGBM em CSV/Parquet.
+    """
+    from iu_ai_engineer.core import tasks as tasks_mod
     from iu_ai_engineer.core.job_file import JobFileError, init_job, template_values
 
     json_mode = bool(ctx.obj and ctx.obj.get("json"))
     interactive = not json_mode and sys.stdin.isatty()
-    defaults = template_values()
     folder = directory.resolve()
 
     def ask(label: str, value: str | None, default: str) -> str:
@@ -239,18 +260,32 @@ def init(
         return typer.prompt(label, default=default) if interactive else default
 
     name = _slug(ask("Nome do job", name, _slug(folder.name)))
-    values = {
+    chosen = ask(
+        "Tarefa (sft|dpo|orpo|kto|cpt-lora|qlora|full, custom, ou xgboost|sklearn|lightgbm)",
+        task,
+        template_values()["task"],
+    )
+    template = tasks_mod.template_for(chosen) if chosen in tasks_mod.TASKS else "lora-sft"
+    defaults = template_values(template)
+    values: dict[str, Any] = {
         "name": name,
         "project": ask("Projeto", project, name),
-        "task": ask("Tarefa (sft-lora ou sft-qlora)", task, defaults["task"]),
-        "base_model": ask("Modelo base", model, defaults["base_model"]),
-        "train_data": ask(
-            "Dataset de treino (s3:// ou arquivo local)", train_data, defaults["train_data"]
-        ),
-        "instance_type": ask("Instância", instance_type, defaults["instance_type"]),
+        "task": chosen,
     }
+    tabular_job = template == "tabular"
+    if not tabular_job:
+        values["base_model"] = ask("Modelo base", model, defaults["base_model"])
+    values["train_data"] = ask(
+        "Dataset de treino (s3:// ou arquivo local)", train_data, defaults["train_data"]
+    )
+    values["instance_type"] = ask("Instância", instance_type, defaults["instance_type"])
+    if tabular_job:
+        values["tabular.target"] = ask(
+            "Coluna alvo (a prever)", target, defaults["tabular"]["target"]
+        )
+        values["tabular.problem_type"] = problem_type or defaults["tabular"]["problem_type"]
     try:
-        written = init_job(folder, values, force=force)
+        written = init_job(folder, values, force=force, template=template)
     except JobFileError as exc:
         _emit(ctx, {"ok": False, "error": "init_failed", "detail": str(exc)}, str(exc))
         raise typer.Exit(code=1) from exc
@@ -259,6 +294,11 @@ def init(
     if values["train_data"] == defaults["train_data"]:
         warnings.append(
             "train_data ainda é o exemplo: ajuste com `iu-ai-engineer set train_data=s3://...`."
+        )
+    if tabular_job and values["tabular.target"] == defaults["tabular"]["target"] and not target:
+        warnings.append(
+            "tabular.target ainda é o exemplo: ajuste com "
+            "`iu-ai-engineer set tabular.target=<coluna>`."
         )
     lines = [f"Job criado em {folder}:"] + [f"  {p.name}" for p in written]
     lines += [f"Aviso: {w}" for w in warnings]

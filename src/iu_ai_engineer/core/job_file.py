@@ -21,7 +21,8 @@ from ruamel.yaml.comments import CommentedMap
 from iu_ai_engineer.core.job_spec import JobSpec
 
 TEMPLATE = "lora-sft"
-TEMPLATE_FILES = ("job.yaml", "train.py", "requirements.txt", "requirements-qlora.txt")
+# Arquivos copiados de cada template: tudo o que está na pasta dele (job.yaml, train.py,
+# requirements*.txt). LLM: lora-sft. ML clássico (F8): tabular.
 # Campos que o `init` preenche: identificam o job e não contam como "mudança do template".
 INIT_FIELDS = ("name", "project", "task", "base_model", "train_data", "instance_type")
 
@@ -39,6 +40,17 @@ def _yaml() -> YAML:
 
 def template_dir(name: str = TEMPLATE) -> Path:
     return Path(str(resources.files("iu_ai_engineer") / "templates" / name))
+
+
+def template_files(name: str = TEMPLATE) -> tuple[str, ...]:
+    folder = template_dir(name)
+    return tuple(
+        sorted(
+            p.name
+            for p in folder.iterdir()
+            if p.is_file() and (p.suffix in (".yaml", ".py", ".txt")) and not p.name.startswith(".")
+        )
+    )
 
 
 def template_values(name: str = TEMPLATE) -> dict[str, Any]:
@@ -120,7 +132,8 @@ def init_job(
     """Copia o template para `target` e preenche os campos do job.yaml. Devolve os arquivos."""
     src = template_dir(template)
     target.mkdir(parents=True, exist_ok=True)
-    existing = [target / f for f in TEMPLATE_FILES if (target / f).exists()]
+    files = template_files(template)
+    existing = [target / f for f in files if (target / f).exists()]
     if existing and not force:
         names = ", ".join(p.name for p in existing)
         raise JobFileError(f"Já existe(m) em {target}: {names}. Use --force para sobrescrever.")
@@ -135,7 +148,7 @@ def init_job(
     _validate(plain)
 
     written = []
-    for name in TEMPLATE_FILES:
+    for name in files:
         if name == "job.yaml":
             buf = io.StringIO()
             y.dump(doc, buf)

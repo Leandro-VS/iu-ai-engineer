@@ -408,6 +408,126 @@ responde `upload_required` com o comando `iu-ai-engineer datasets upload <arquiv
 que o usuário roda no terminal (com barra de progresso). Não pede permissão nova: o `s3:PutObject`
 no bucket de tracking já existe.
 
+## Técnicas de LLM (F6)
+
+**Implementada em 10/12/2026; validação real pendente.** O `task` passa a ser
+`<técnica>-<adapter>` (regras em `core/tasks.py`):
+
+| Técnica | Dataset (JSONL) | Biblioteca | Memória × SFT | Tempo × SFT |
+| --- | --- | --- | --- | --- |
+| `sft` | `prompt` + `completion`, ou `messages` | transformers `Trainer` | 1× | 1× |
+| `dpo` | `prompt` + `chosen` + `rejected` | TRL `DPOTrainer` | ativações 2× | ~3× |
+| `orpo` | `prompt` + `chosen` + `rejected` | TRL `ORPOTrainer` | ativações 2× | ~2× |
+| `kto` | `prompt` + `completion` + `label` | TRL `KTOTrainer` | 1× | ~1,5× |
+| `cpt` | `text` | transformers `Trainer` (sem chat template) | 1× | 1× |
+| `custom` | definido pelo script do usuário | a do usuário | estimado como SFT | estimado como SFT |
+
+- Adapter `lora` ou `qlora` em todas as técnicas. Na preferência, o modelo de referência é o
+  próprio base com o adapter desligado (`ref_model=None`): sem pesos extras na GPU. O adapter salvo
+  é só o treinado (o TRL cria uma cópia `ref` no DPO e no KTO, que fica de fora).
+- Um template só (`templates/lora-sft`) cobre as cinco técnicas; `trl>=0.19` entrou no
+  `requirements.txt` (exige `torch>=2.6`, o que a DLC 2.10 atende sem trocar o torch). O ORPO foi
+  para `trl.experimental` nas versões novas do TRL; o template importa de um dos dois lugares.
+- O `size` confere o formato do dataset na amostra (linhas fora do formato viram aviso) e conta os
+  tokens da sequência mais longa de cada exemplo (no DPO, a maior entre escolhida e rejeitada);
+  memória e tempo usam os fatores da tabela.
+- Teste de fumaça em CPU (modelo Llama minúsculo criado localmente, TRL 1.20 e transformers 4.57):
+  as cinco técnicas treinam e salvam o adapter e o tokenizer na raiz (`spikes/f6-template-smoke`).
+
+**Script de treino com zonas.** O `train.py` do template marca cada bloco:
+- ✏️ PODE ALTERAR: dataset → mensagens, configuração do LoRA, amostras do fim;
+- ⚠️ CUIDADO: hiperparâmetros (`HP_DEFAULTS`), checkpoints, quantização, carregamento do modelo,
+  leitura dos dados;
+- 🚫 NÃO ALTERAR: `iu_tracking`, caminhos do SageMaker, checagens de compatibilidade, salvamento
+  na raiz de `SM_MODEL_DIR` e a ordem do `main()`.
+Hiperparâmetros mudam no `job.yaml`, não no script: o plano e o dimensionamento leem o `job.yaml`.
+A skill `sagemaker-training` segue as mesmas zonas quando o agente edita o script.
+
+**Trazer o próprio script (`task: custom`) e checagem do contrato.** O `estimate` lê o
+`entry_point` e avisa (sem bloquear) se faltar: salvar em `SM_MODEL_DIR`, usar o `iu_tracking`, ler
+os hiperparâmetros (`SM_HPS`/argumentos), ler os canais (`SM_CHANNEL_*`) e, com checkpoints
+ligados, usar `IU_CHECKPOINT_DIR`. Cada aviso diz o que acontece se faltar. O plano ganha o campo
+`script` (o que falta e se o arquivo veio do template).
+
+**RLVR/RLAIF (GRPO): spike em 10/12/2026, decisão pendente.** A AWS oferece os trainers prontos
+(SageMaker AI model customization) e o SDK v3 do projeto já os traz (`RLVRTrainer`,
+`RLAIFTrainer`, `MultiTurnRLTrainer`, além de `SFTTrainer`, `DPOTrainer`, `CPTTrainer`). O que o
+código do SDK mostra:
+- modelos só do catálogo da AWS (SageMaker Public Hub, ex.: `huggingface-reasoning-qwen3-8b`) ou um
+  model package; não aceita qualquer modelo do Hub nem o cache central do S3;
+- dois modos: serverless (a AWS escolhe a capacidade e cobra pela tabela de Model Customization,
+  fora da Price List que o plano usa) ou training job com `TrainingJobCompute`, em que as receitas
+  de RL (verl) exigem uma instância com 8 GPUs ou mais;
+- recompensa numa Lambda (o SDK registra um evaluator no AI Registry e testa a função antes);
+- saída num model package group; métricas num app MLflow gerenciado da AWS, não no nosso
+  tracking (o studio veria só status e custo);
+- dados em JSONL no S3 no formato do verl (`prompt`, `reward_model.ground_truth`...).
+Opções em `TODO.md` → "F6 · Técnicas de LLM".
+
+## Full fine-tuning e várias GPUs (F7)
+
+**Implementada em 14/12/2026; validação real (GPU) pendente.** O adapter ganha o valor `full`
+(`sft-full`, `dpo-full`, `orpo-full`, `kto-full`, `cpt-full`): todos os pesos são treinados e o
+resultado é o modelo inteiro.
+
+| Situação | Como roda | Memória por GPU (estimativa) |
+| --- | --- | --- |
+| LoRA/QLoRA, 1 GPU | script direto (como antes) | pesos + adapter + ativações |
+| LoRA/QLoRA, várias GPUs | `torchrun`, DDP (uma cópia por GPU, batch dividido) | igual a 1 GPU; tempo ÷ (GPUs × 0,9) |
+| Full, várias GPUs | `torchrun`, FSDP `full_shard` (pesos, gradientes e otimizador divididos) | 16 B/parâmetro ÷ GPUs + ativações; DPO/KTO + 2 B/parâmetro ÷ GPUs (referência) |
+| Full, 1 GPU | script direto | 16 B/parâmetro (só modelos pequenos) |
+
+- O submit passa `distributed=Torchrun()` ao `ModelTrainer` quando a instância tem mais de uma
+  GPU (`aws/submit.py::multi_gpu`). A política continua com **uma instância** (várias instâncias
+  seguem fora do escopo).
+- Full exige bf16 (violação `full-needs-bf16` em T4/V100). RAM da máquina: 2 B/parâmetro × GPUs
+  (cada processo carrega o modelo antes de dividir). Tempo: 6N FLOPs por token (contra ~4N do
+  LoRA).
+- `size` no full compara instâncias de várias GPUs (g5/g6/g6e 12xlarge e 48xlarge, p4d, p4de, p5)
+  e sugere o LoRA da mesma técnica como variante barata. O plano avisa: modelo inteiro na saída,
+  checkpoints com ~7× o tamanho do modelo cada, `torchrun` com FSDP ou DDP.
+- Template: `FSDP_STATE_DICT_TYPE=FULL_STATE_DICT`, `trainer.save_model` junta as partes; só o
+  rank 0 grava tracking, amostras, adapter e tokenizer (`NullWriter` nos demais); amostras não
+  são geradas no full com várias GPUs.
+- Teste de fumaça em CPU: `sft-full`, `dpo-full` e `kto-full` num processo e `sft-lora` com
+  `torchrun` em 2 processos (gloo, DDP de verdade) completam. **FSDP não roda em CPU**: a
+  validação dele fica para a primeira instância com várias GPUs.
+- No studio, o modelo registrado no MLflow vira `full-model` (era sempre `lora-adapter`).
+
+## ML clássico (F8)
+
+**Implementada em 14/12/2026; validação real pendente.** Tarefas `xgboost`, `sklearn`
+(RandomForest como ponto de partida) e `lightgbm`, em dados tabulares (CSV com cabeçalho ou
+Parquet), com o mesmo fluxo de plano, ok com hash, limites, tracking e studio.
+
+- `job.yaml`: sem `base_model`; nova seção `tabular` (`target`, `problem_type`
+  auto/classification/regression, `id_columns`, `test_size`). O `framework` sai da tarefa quando
+  não é declarado (`core/tasks.py::TABULAR`).
+- Imagens: containers nativos da AWS no catálogo (`sagemaker-xgboost` 1.7-1/3.0-5/3.2-0, a mesma
+  imagem para CPU e GPU; `sagemaker-scikit-learn` 1.2-1/1.4-2/1.9-0, só CPU), conta de ECR
+  `683313688378` em us-east-1. Defaults: XGBoost 3.0-5 e scikit-learn 1.4-2. O LightGBM roda no
+  container do scikit-learn e o submit usa o `requirements-lightgbm.txt`. O aviso de fim de
+  patches vale só para as DLCs PyTorch (a AWS não publica datas para os nativos).
+- Template `templates/tabular` (zonas ✏️/⚠️/🚫 como no LLM): lê `SM_CHANNEL_TRAIN` (e
+  `SM_CHANNEL_VALIDATION`, ou separa `test_size`), texto vira categoria, infere o problema
+  (alvo numérico com mais de 20 valores = regressão). XGBoost e LightGBM gravam a métrica de cada
+  rodada (curvas ao vivo); o sklearn grava as finais. Saída: `model.json`/`model.txt`/
+  `model.joblib` + `iu_model.json` (features na ordem, classes, alvo); resumo com métricas de
+  validação (accuracy, f1, logloss, AUC; ou RMSE, MAE, R²) e importância das features; alvo
+  ausente vira `error.json` (`target-missing`).
+- Plano: "Modelo: não se aplica"; confere a coluna alvo no cabeçalho de um CSV local
+  (`tabular-target-missing`, bloqueia); avisa GPU sem proveito (sklearn/LightGBM) e mostra RAM
+  estimada. Sem modelo: sem cache, sem canal `model`, nunca `torchrun`.
+- `size` (`core/tabular.py`): instâncias de CPU (m5.large a m5.4xlarge, c5.2xlarge, r5.2xlarge,
+  r5.4xlarge). RAM ≈ 5× o CSV (12× o Parquet) com 30% de folga; tempo ≈ linhas × features ×
+  rodadas × 1,5e-8 s ÷ (vCPUs × 0,7) + 1 min; ordem de grandeza, sem calibração.
+- Studio: "rodada" no lugar de "passo", sem o card de memória da GPU, métricas
+  `validacao_<nome>` no fim, modelo registrado como `<tarefa>-model`.
+- Teste de fumaça local (xgboost 3.4, lightgbm 4.7, scikit-learn 1.10, pandas 3.1): as três
+  famílias em classificação binária, multiclasse e regressão, CSV e Parquet, com e sem canal de
+  validação, e o erro de alvo ausente (`spikes/f8-tabular-smoke`).
+- Fora do escopo: busca de hiperparâmetros (Automatic Model Tuning), deploy e inferência em lote.
+
 ## Submissão pelo studio (F5, descartada)
 
 **Descartada em 10/12/2026.** O objetivo do projeto é o agente fazer o trabalho: ele edita o
@@ -476,7 +596,7 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Área | Decisão | Status |
 | --- | --- | --- |
 | Escopo | SFT com LoRA/QLoRA na v1; DPO e full FT depois | Decidido |
-| Escopo | Modelos que cabem numa GPU; multi-GPU/FSDP depois | Decidido |
+| Escopo | LoRA/QLoRA numa GPU; várias GPUs numa instância (DDP/FSDP) e full fine-tuning na F7; ML clássico na F8; várias instâncias fora | Revisto (F7/F8, 14/12/2026) |
 | Escopo | PyTorch DLC e/ou HuggingFace DLC para treino; container LLM nativo para inferência | Decidido |
 | Escopo | SageMaker Python SDK v3 (`ModelTrainer`), versão fixada | Decidido |
 | Governança | Instâncias: as disponíveis na conta e na região default, com quota livre | Decidido |
@@ -491,6 +611,8 @@ Se houver cópias antigas das skills numa pasta fora do plano, o comando avisa e
 | Tracking | Flush ~30 s, polling 10–30 s; métricas loss, lr, grad_norm, throughput, memória de GPU | Decidido |
 | Execução | Plano com hash; `submit --yes` exige `--plan-hash`; confirmação interativa no terminal | Decidido |
 | Execução | Edições sempre no `job.yaml` (`init`, `set`, agente) | Decidido |
+| Treino | `task` = `<técnica>-<adapter>` (sft, dpo, orpo, kto, cpt × lora, qlora) ou `custom`; um template para todas | Decidido (F6) |
+| Treino | Script com zonas (✏️ ⚠️ 🚫) e checagem do contrato no `estimate` (avisos, sem bloquear) | Decidido (F6) |
 | Studio | Só acompanha: configurar e submeter é trabalho do agente (F5, aba Submeter, descartada em 10/12/2026) | Decidido |
 | Execução | Checkpoints desligados por padrão; a skill recomenda quando ligar | Decidido |
 | Execução | Warm pool desligado por padrão; editável antes de submeter; incompatível com spot | Decidido |
@@ -539,29 +661,18 @@ flowchart TB
   F4["F4 · Playground (adiada para a conta da empresa)<br/>referência no branch f4-playground-conta-teste"]
   G4{{"Gate: nenhum endpoint vivo após o TTL"}}
   F5["F5 · Submissão pelo studio (descartada)<br/>referência no branch f5-studio-submit"]
-  F6["F6 · ML clássico (última fase)<br/>XGBoost primeiro; depois scikit-learn e LightGBM"]
-  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F6
+  F6["F6 · Técnicas de LLM (implementada; validação real pendente)<br/>DPO, ORPO, KTO, CPT, script próprio; RLVR em decisão"]
+  F7["F7 · Full fine-tuning (implementada; validação em GPU pendente)<br/>várias GPUs numa instância: FSDP no full, DDP no LoRA"]
+  F8["F8 · ML clássico (implementada; validação real pendente)<br/>XGBoost, scikit-learn e LightGBM em CPU"]
+  GE{{"Gate final: roteiro de validação na conta da empresa (docs/validacao-conta-empresa.md)"}}
+  F0 --> G0 --> F1 --> G1 --> F2 --> G2 --> F3 --> G3 --> F6 --> F7 --> F8 --> GE
   G3 -.-x F5
   G3 -.-> F4 --> G4
 ```
 
-**F6 · ML clássico (decidido em 04/12/2026: última fase).** Treino de modelos clássicos e
-tabulares com o mesmo fluxo: plano, ok com hash, limites de custo, tracking, studio e dataset
-local já servem. O que muda:
-- `task` ganha famílias (`xgboost`, depois `sklearn` e `lightgbm`): sem `base_model`; entram
-  coluna alvo, objetivo (classificação ou regressão), formato do dado (CSV/Parquet) e os
-  hiperparâmetros de cada algoritmo;
-- imagens: containers nativos da AWS (XGBoost, scikit-learn), em CPU por padrão;
-- template de treino por algoritmo; o XGBoost grava as métricas de validação por rodada (curvas ao
-  vivo no studio, como hoje); o scikit-learn grava as métricas finais;
-- dimensionamento próprio: memória pelo tamanho do dataset, tempo por linhas × árvores;
-- studio: "passo" vira "rodada", memória da GPU vira RAM, modelo `.json`/`.joblib`, importância
-  das features como artefato no MLflow;
-- skills: ramo "ML clássico" (validação do dado, escolha entre ML clássico e LLM) e evals;
-- depois: busca de hiperparâmetros (Automatic Model Tuning) e deploy em CPU na F4.
-
-Até lá, pedidos de ML clássico recebem "ainda não suportado" e o agente não cria job por outro
-caminho.
+**F7 e F8:** implementadas em 14/12/2026 (seções "Full fine-tuning e várias GPUs (F7)" e "ML
+clássico (F8)" acima). O que falta validar em conta real e o que muda na empresa está em
+`docs/validacao-conta-empresa.md`.
 
 ## Riscos
 
